@@ -2191,7 +2191,7 @@ impl App {
             let playback = &self.state.current_playback_state;
             let server_url = self.client.as_ref().map(|c| c.base_url.clone());
             let _ = discord_tx
-                .send(crate::discord::DiscordCommand::Playing {
+                .try_send(crate::discord::DiscordCommand::Playing {
                     track: Box::new(song.clone()),
                     percentage_played: playback.position / playback.duration,
                     server_url,
@@ -2199,7 +2199,6 @@ impl App {
                     art: *art_mode,
                     status_display_type: status_display_type.clone(),
                 })
-                .await
                 .log_dbg("discord song change");
         }
 
@@ -2239,7 +2238,7 @@ impl App {
             match self.state.queue.get(self.state.current_playback_state.current_index).cloned() {
                 Some(song) => {
                     let _ = discord_tx
-                        .send(crate::discord::DiscordCommand::Playing {
+                        .try_send(crate::discord::DiscordCommand::Playing {
                             track: Box::new(song),
                             percentage_played: playback.position / playback.duration,
                             server_url,
@@ -2247,13 +2246,11 @@ impl App {
                             art: *art_mode,
                             status_display_type: status_display_type.clone(),
                         })
-                        .await
                         .log_dbg("discord update");
                 }
                 None => {
                     let _ = discord_tx
-                        .send(crate::discord::DiscordCommand::Stopped)
-                        .await
+                        .try_send(crate::discord::DiscordCommand::Stopped)
                         .log_dbg("discord stopped");
                 }
             }
@@ -3657,8 +3654,7 @@ impl App {
         }
         if let Some((discord_tx, ..)) = &self.discord {
             let _ = discord_tx
-                .send(crate::discord::DiscordCommand::Stopped)
-                .await
+                .try_send(crate::discord::DiscordCommand::Stopped)
                 .log_dbg("discord stopped");
         }
         let _ = self.preferences.save().log_err("save preferences");

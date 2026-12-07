@@ -2,12 +2,11 @@ use crate::helpers::LogErr;
 use crate::tui::Song;
 use discord_rich_presence::activity::StatusDisplayType;
 use discord_rich_presence::{activity, DiscordIpc, DiscordIpcClient};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc::Receiver;
 
 const MB_RETRY_BACKOFF: Duration = Duration::from_secs(5);
+const RECONNECT_INTERVAL: Duration = Duration::from_secs(15);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum DiscordArt {
@@ -30,7 +29,6 @@ pub enum DiscordCommand {
 
 pub fn t_discord(mut rx: Receiver<DiscordCommand>, client_id: u64) {
     let mut drpc: Option<DiscordIpcClient> = None;
-    let should_reconnect = Arc::new(AtomicBool::new(false));
 
     let mut last_track_id = String::new();
     let mut last_start_time: Option<chrono::DateTime<chrono::Local>> = None;
@@ -45,12 +43,21 @@ pub fn t_discord(mut rx: Receiver<DiscordCommand>, client_id: u64) {
         .build()
         .ok();
 
-    reconnect_loop(&mut drpc, client_id);
+    try_connect(&mut drpc, client_id);
+    let mut last_connect_attempt = Instant::now();
 
-    while let Some(cmd) = rx.blocking_recv() {
-        if should_reconnect.load(Ordering::SeqCst) {
-            reconnect_loop(&mut drpc, client_id);
-            should_reconnect.store(false, Ordering::SeqCst);
+    while let Some(mut cmd) = rx.blocking_recv() {
+        while let Ok(newer) = rx.try_recv() {
+            cmd = newer;
+        }
+        if drpc.is_none() {
+            if last_connect_attempt.elapsed() >= RECONNECT_INTERVAL {
+                last_connect_attempt = Instant::now();
+                try_connect(&mut drpc, client_id);
+            }
+            if drpc.is_none() {
+                continue;
+            }
         }
         match cmd {
             DiscordCommand::Playing {
@@ -184,7 +191,7 @@ pub fn t_discord(mut rx: Receiver<DiscordCommand>, client_id: u64) {
 
                 if let Err(e) = send_result {
                     log::debug!("Failed to set Discord activity: {}", e);
-                    should_reconnect.store(true, Ordering::SeqCst);
+                    disconnect(&mut drpc);
                 }
             }
             DiscordCommand::Stopped => {
@@ -192,8 +199,8 @@ pub fn t_discord(mut rx: Receiver<DiscordCommand>, client_id: u64) {
                     c.clear_activity().or_else(|_| c.set_activity(activity::Activity::new()))
                 });
                 if let Some(Err(e)) = cleared {
-                    log::error!("Failed to clear Discord activity: {}", e);
-                    should_reconnect.store(true, Ordering::SeqCst);
+                    log::debug!("Failed to clear Discord activity: {}", e);
+                    disconnect(&mut drpc);
                 }
             }
         }
@@ -284,11 +291,14 @@ fn lucene_escape(s: &str) -> String {
     s.replace('\\', "\\\\").replace('"', "\\\"")
 }
 
-fn reconnect_loop(drpc: &mut Option<DiscordIpcClient>, client_id: u64) {
-    log::debug!("Reconnecting to Discord RPC...");
+fn disconnect(drpc: &mut Option<DiscordIpcClient>) {
     if let Some(mut c) = drpc.take() {
-        let _ = c.close().log_dbg("discord close on reconnect");
+        let _ = c.close().log_dbg("discord close on disconnect");
     }
+}
+
+fn try_connect(drpc: &mut Option<DiscordIpcClient>, client_id: u64) {
+    disconnect(drpc);
     let app_id = client_id.to_string();
     let mut client = DiscordIpcClient::new(&app_id);
     match client.connect() {
@@ -296,10 +306,6 @@ fn reconnect_loop(drpc: &mut Option<DiscordIpcClient>, client_id: u64) {
             *drpc = Some(client);
             log::info!("Discord RPC connected.");
         }
-        Err(e) => {
-            *drpc = None;
-            log::debug!("Discord RPC connect failed: {e}, retrying in 5 seconds...");
-            std::thread::sleep(std::time::Duration::from_secs(5));
-        }
+        Err(e) => log::debug!("Discord RPC connect failed: {e}"),
     }
 }
