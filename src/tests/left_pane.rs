@@ -159,3 +159,50 @@ fn scroll_padding_still_applies_through_the_window() {
     assert_eq!(range.start, 990, "ten rows should stay above the cursor");
     assert_eq!(range.start + local.selected().unwrap(), 1000);
 }
+
+/// Every tenth row is two lines tall.
+fn gapped(row: usize) -> usize {
+    if row.is_multiple_of(10) {
+        2
+    } else {
+        1
+    }
+}
+
+fn by_lines(selected: usize, offset: usize, len: usize, height: usize) -> (usize, usize) {
+    let mut state = TableState::default().with_selected(Some(selected)).with_offset(offset);
+    let (range, local) = App::visible_window_by_lines(&mut state, len, height, gapped);
+    assert_eq!(state.offset(), range.start);
+    assert_eq!(local.selected(), Some(selected - range.start));
+    (range.start, range.end)
+}
+
+#[test]
+fn a_window_of_taller_rows_holds_fewer_of_them() {
+    assert_eq!(by_lines(0, 0, 100, 20), (0, 18));
+}
+
+#[test]
+fn moving_down_scrolls_until_the_cursor_row_fits_whole() {
+    assert_eq!(by_lines(19, 0, 100, 20).0, 1);
+    // a two-line row at the bottom must fit whole
+    assert_eq!(by_lines(20, 0, 100, 20).0, 3);
+}
+
+#[test]
+fn moving_up_past_the_window_starts_it_at_the_cursor() {
+    assert_eq!(by_lines(5, 30, 100, 20).0, 5);
+}
+
+#[test]
+fn the_end_of_the_list_fills_the_pane() {
+    assert_eq!(by_lines(24, 24, 25, 20), (7, 25));
+}
+
+#[test]
+fn an_empty_list_has_an_empty_window() {
+    let mut state = TableState::default().with_offset(7);
+    let (range, local) = App::visible_window_by_lines(&mut state, 0, 20, gapped);
+    assert!(range.is_empty());
+    assert_eq!((state.offset(), local.selected()), (0, None));
+}

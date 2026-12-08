@@ -107,6 +107,7 @@ pub enum DownloadCommand {
     Track { track: Box<DiscographySong>, playlist_id: Option<String> },
     Tracks { tracks: Vec<DiscographySong> },
     CoverArt { item_id: String },
+    AlbumCovers { album_ids: Vec<String> },
 }
 
 #[derive(Debug)]
@@ -372,6 +373,16 @@ pub async fn t_database(
                                     let _ = tx.send(Status::CoverArtDownloaded { item_id: None }).await.log_dbg("status cover art downloaded");
                                 } else {
                                     let _ = tx.send(Status::CoverArtDownloaded { item_id: Some(item_id) }).await.log_dbg("status cover art downloaded");
+                                }
+                            }
+                            // only successes are reported: a failure isn't news to the player
+                            DownloadCommand::AlbumCovers { album_ids } => {
+                                let dir = crate::config::cover_dir(&client.server_id);
+                                let on_disk = tokio::task::spawn_blocking(move || crate::cover_art::covers_on_disk(&dir)).await.unwrap_or_default();
+                                for item_id in album_ids.into_iter().filter(|id| !on_disk.contains(id)) {
+                                    if client.download_cover_art(&item_id).await.log_dbg("download album cover").is_ok() {
+                                        let _ = tx.send(Status::CoverArtDownloaded { item_id: Some(item_id) }).await.log_dbg("status album cover");
+                                    }
                                 }
                             }
                         }

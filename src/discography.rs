@@ -53,6 +53,66 @@ pub fn album_span(tracks: &[DiscographySong], header_index: usize) -> Range<usiz
     start..end.max(start)
 }
 
+/// Whether `row` gets a blank line above: it heads an album, and it or the one before is
+/// expanded.
+pub fn album_gap(tracks: &[DiscographySong], rows: &[usize], row: usize) -> bool {
+    let is_header = |row: usize| tracks[rows[row]].is_album_header();
+    row > 0
+        && row < rows.len()
+        && is_header(row)
+        && (!is_header(row - 1) || rows.get(row + 1).is_some_and(|&m| !tracks[m].is_album_header()))
+}
+
+/// Where an album's cover goes beside a scrolled discography.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CoverSlot {
+    /// Model index of the album header.
+    pub header: usize,
+    /// Window row the visible part starts on.
+    pub top: usize,
+    /// Height of the whole cover.
+    pub rows: usize,
+    /// Rows of the cover on screen.
+    pub shown: Range<usize>,
+}
+
+/// Covers for the albums in `window` (view rows). A cover starts on its header and is as tall
+/// as the album's visible rows, up to `max_rows`, so a collapsed album gets a one-row band.
+pub fn album_cover_slots(
+    tracks: &[DiscographySong],
+    rows: &[usize],
+    window: Range<usize>,
+    max_rows: usize,
+) -> Vec<CoverSlot> {
+    let is_header = |row: usize| tracks[rows[row]].is_album_header();
+    let bottom = window.end.min(rows.len());
+    if window.start >= bottom {
+        return vec![];
+    }
+    // the first album's header may be above the window
+    let first = (0..=window.start).rev().find(|&r| is_header(r));
+    let Some(mut header) = first.or_else(|| (window.start..bottom).find(|&r| is_header(r))) else {
+        return vec![];
+    };
+
+    let mut slots = vec![];
+    while header < bottom {
+        let next = (header + 1..rows.len()).find(|&r| is_header(r)).unwrap_or(rows.len());
+        let height = (next - header).min(max_rows);
+        let (start, end) = (header.max(window.start), (header + height).min(bottom));
+        if start < end {
+            slots.push(CoverSlot {
+                header: rows[header],
+                top: start - window.start,
+                rows: height,
+                shown: start - header..end - header,
+            });
+        }
+        header = next;
+    }
+    slots
+}
+
 /// Use this rather than filtering on `parent_id` — headers share their album's `parent_id`, so a
 /// naive filter picks up an unplayable row.
 pub fn album_tracks<'a>(tracks: &'a [DiscographySong], album_id: &str) -> Vec<&'a DiscographySong> {
@@ -390,6 +450,7 @@ impl App {
 
         self.tracks = songs;
         self.reposition_cursor(&track_id, Selectable::Track);
+        self.prefetch_album_covers();
     }
 
     /// Derived fresh every call rather than cached — one pass over `self.tracks`, and a stale
@@ -432,6 +493,16 @@ impl App {
         } else if self.discography_load.loading {
             // nothing to land on yet, replay once the fetch returns
             self.pending_reveal = Some(PendingReveal::Track(id.to_string()));
+        }
+    }
+
+    /// `reveal_track`, with the album's header at the top of the pane.
+    pub fn land_on_track(&mut self, id: &str) {
+        self.reveal_track(id);
+        let row = self.state.selected_track.selected().unwrap_or(0);
+        let view = self.track_view();
+        if let Some((header_row, _)) = view.header_at_or_above(&self.tracks, row) {
+            self.state.selected_track = self.state.selected_track.with_offset(header_row);
         }
     }
 

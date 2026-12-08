@@ -564,6 +564,10 @@ pub struct Preferences {
     #[serde(default = "Preferences::default_crop_cover")]
     pub crop_cover: bool,
 
+    /// Album covers beside the discography.
+    #[serde(default)]
+    pub album_covers: bool,
+
     #[serde(default)]
     pub transcoding: bool,
 
@@ -657,6 +661,7 @@ impl Preferences {
             large_art: false,
             player_layout: None,
             crop_cover: Self::default_crop_cover(),
+            album_covers: false,
             track_based_art: false,
 
             transcoding: false,

@@ -8,6 +8,7 @@
 mod album_column;
 mod album_groups;
 mod client;
+mod cover_art;
 mod discography_view;
 mod helpers;
 mod left_pane;

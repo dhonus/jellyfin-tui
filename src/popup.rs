@@ -160,6 +160,7 @@ pub enum PopupMenu {
         track: DiscographySong,
         transcoding: bool,
         now_playing_name: Option<String>,
+        album_covers: bool,
     },
     QueueTrackRoot {
         track_name: String,
@@ -302,6 +303,7 @@ pub enum PopupCommand {
     SleepOff,
     AlbumCollapseSettings,
     SetCollapseMode(AlbumCollapseMode),
+    ToggleAlbumCovers,
 }
 
 pub(crate) fn sort_of(action: &PopupCommand) -> Option<Sort> {
@@ -864,7 +866,7 @@ impl PopupMenu {
                 PopupAction::new("Show favorites first", PopupCommand::ShowFavoritesFirst, NONE),
             ],
             // ---------- Tracks ---------- //
-            PopupMenu::TrackRoot { track, transcoding, now_playing_name } => vec![
+            PopupMenu::TrackRoot { track, transcoding, now_playing_name, album_covers } => vec![
                 PopupAction::new(
                     match now_playing_name {
                         Some(name) => format!("Locate now-playing ({})", name),
@@ -908,6 +910,11 @@ impl PopupMenu {
                 // preferences last, below every action
                 PopupAction::new("Album order", PopupCommand::ChangeOrder, NONE),
                 PopupAction::new("Album collapsing", PopupCommand::AlbumCollapseSettings, NONE),
+                PopupAction::new(
+                    format!("Album covers ({})", if *album_covers { "on" } else { "off" }),
+                    PopupCommand::ToggleAlbumCovers,
+                    NONE,
+                ),
             ],
             PopupMenu::QueueTrackRoot { .. } => vec![
                 PopupAction::new("Locate this track", PopupCommand::LocateSelected, NONE),
@@ -1871,6 +1878,12 @@ impl crate::tui::App {
     async fn apply_track_action(&mut self, action: &PopupCommand, menu: PopupMenu) -> Option<()> {
         match menu {
             PopupMenu::TrackRoot { track, .. } => match action {
+                PopupCommand::ToggleAlbumCovers => {
+                    self.preferences.album_covers = !self.preferences.album_covers;
+                    let _ = self.preferences.save().log_err("save preferences");
+                    self.prefetch_album_covers();
+                    self.close_popup();
+                }
                 PopupCommand::AlbumCollapseSettings => {
                     self.popup.current_menu = Some(PopupMenu::TrackCollapseAlbums {
                         mode: self.preferences.album_collapse_mode,
@@ -2929,6 +2942,7 @@ impl crate::tui::App {
                                 .queue
                                 .get(self.state.current_playback_state.current_index)
                                 .map(|s| s.name.clone()),
+                            album_covers: self.preferences.album_covers,
                         });
                         self.popup.selected.select_first();
                     }

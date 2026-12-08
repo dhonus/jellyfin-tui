@@ -27,6 +27,13 @@ use ratatui::{
 };
 use ratatui_image::{Resize, StatefulImage};
 
+/// Height of a full album cover; it's square.
+const ALBUM_COVER_ROWS: u16 = 4;
+/// Cells left of the covers.
+const ALBUM_COVER_MARGIN: u16 = 2;
+/// Narrower panes get no covers.
+const ALBUM_COVER_MIN_PANE: u16 = 60;
+
 /// The columns a tab is drawn in, outermost first.
 pub(crate) type PaneChunks = std::rc::Rc<[Rect]>;
 
@@ -869,13 +876,54 @@ impl App {
             .map_or(0, |ticks| helpers::format_ticks(ticks).len())
             .max("Duration".len());
 
-        let body_height = (track_block.inner(center[0]).height as usize).saturating_sub(1);
-        let (window, mut view_state) =
-            Self::visible_window(&mut self.state.selected_track, rows.len(), body_height, 0);
+        let table_inner = track_block.inner(center[0]);
+        let body_height = (table_inner.height as usize).saturating_sub(1);
 
-        let items = rows[window]
+        // search results aren't grouped by album
+        let covers = self.preferences.album_covers
+            && self.picker.is_some()
+            && self.state.tracks_search_term.is_empty()
+            && center[0].width >= ALBUM_COVER_MIN_PANE;
+        let cover_width = self.square_width(ALBUM_COVER_ROWS);
+        // covers sit in the padding, clear of the cursor bar
+        let track_block = if covers {
+            track_block.padding(Padding::left(ALBUM_COVER_MARGIN + cover_width + 1))
+        } else {
+            track_block
+        };
+
+        let gap = |row: usize| covers && crate::discography::album_gap(&self.tracks, rows, row);
+        let (window, mut view_state) = Self::visible_window_by_lines(
+            &mut self.state.selected_track,
+            rows.len(),
+            body_height,
+            |row| 1 + usize::from(gap(row)),
+        );
+
+        // line of each windowed row, and how many rows fit whole
+        let mut row_lines = Vec::with_capacity(window.len());
+        let mut line = 0;
+        for row in window.clone() {
+            line += usize::from(gap(row));
+            row_lines.push(line);
+            line += 1;
+        }
+        let whole_rows = row_lines.iter().take_while(|&&line| line < body_height).count();
+        let cover_slots = if covers {
+            crate::discography::album_cover_slots(
+                &self.tracks,
+                rows,
+                window.start..window.start + whole_rows,
+                ALBUM_COVER_ROWS as usize,
+            )
+        } else {
+            vec![]
+        };
+
+        let items = rows[window.clone()]
             .iter()
-            .map(|&model| {
+            .zip(window.clone())
+            .map(|(&model, row)| {
                 let track = &self.tracks[model];
                 let title_str = track.name.to_string();
 
@@ -987,7 +1035,10 @@ impl App {
                     cells.push(Cell::from("")); // Plays
                     cells.push(Cell::from(Text::from(duration).alignment(Alignment::Right)).bold());
 
-                    let mut row = Row::new(cells).style(Style::default().fg(header_fg)).bold();
+                    let mut row = Row::new(cells)
+                        .style(Style::default().fg(header_fg))
+                        .bold()
+                        .top_margin(u16::from(gap(row)));
                     if let Some(album_header_background) =
                         self.theme.resolve_opt(&self.theme.album_header_background)
                     {
@@ -1187,6 +1238,52 @@ impl App {
 
         frame.render_widget(Clear, center[0]);
         frame.render_stateful_widget(table, center[0], &mut view_state);
+        if covers {
+            self.render_album_covers(frame, table_inner, cover_width, cover_slots, &row_lines);
+        }
+    }
+
+    /// Draws the covers into the strip left of the tracks.
+    fn render_album_covers(
+        &mut self,
+        frame: &mut Frame,
+        area: Rect,
+        width: u16,
+        slots: Vec<crate::discography::CoverSlot>,
+        row_lines: &[usize],
+    ) {
+        let Some(picker) = self.picker.as_ref() else {
+            return;
+        };
+        let font = picker.font_size();
+        let edge =
+            (width as u32 * font.width as u32).max(ALBUM_COVER_ROWS as u32 * font.height as u32);
+
+        for slot in slots {
+            let Some(album_id) = self.tracks[slot.header].header_album_id() else {
+                continue;
+            };
+            let cover = Rect {
+                x: area.x + ALBUM_COVER_MARGIN,
+                // under the column names
+                y: area.y + 1 + row_lines[slot.top] as u16,
+                width,
+                height: slot.shown.len() as u16,
+            };
+            if cover.right() > area.right() || cover.bottom() > area.bottom() {
+                continue;
+            }
+            let whole = Size::new(width, slot.rows as u16);
+            let shown = slot.shown.start as u16..slot.shown.end as u16;
+            let Some(image) = self.album_covers.get(album_id, edge, whole, shown, picker) else {
+                continue;
+            };
+            frame.render_stateful_widget(
+                StatefulImage::default().resize(Resize::Fit(None)),
+                cover,
+                image,
+            );
+        }
     }
 
     fn render_album_tracks_table(

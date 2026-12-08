@@ -100,6 +100,7 @@ fn every_root_menu_offers_a_multi_action() {
                 track: Default::default(),
                 transcoding: false,
                 now_playing_name: None,
+                album_covers: false,
             },
         ),
         (
@@ -172,6 +173,7 @@ fn a_live_selection_filters_a_root_to_its_multi_actions() {
         track: Default::default(),
         transcoding: false,
         now_playing_name: None,
+        album_covers: false,
     };
 
     let shown = filter_options(root.options(&symbols), &root, false, true);

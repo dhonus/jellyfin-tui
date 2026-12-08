@@ -62,6 +62,7 @@ impl tui::App {
             self.handle_database_status(status).await;
             self.dirty = true;
         }
+        self.poll_album_covers();
         Ok(())
     }
 
@@ -85,6 +86,7 @@ impl tui::App {
                         return;
                     }
                 };
+                self.album_covers.downloaded(&item_id);
                 let current_song =
                     match self.state.queue.get(self.state.current_playback_state.current_index) {
                         Some(s) => s.clone(),

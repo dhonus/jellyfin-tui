@@ -1042,8 +1042,15 @@ impl App {
     /// Change a pane's search term, keeping the cursor on the item it was on.
     fn edit_search_term(&mut self, which: Selectable, edit: impl FnOnce(&mut String)) {
         let id = self.selected_id(which);
+        let was_searching = !self.search_term(which).is_empty();
         edit(self.search_term_mut(which));
-        self.reposition_cursor(&id, which);
+        // leaving a discography search lands on the result, as Enter does
+        if matches!(which, Selectable::Track) && was_searching && self.search_term(which).is_empty()
+        {
+            self.land_on_track(&id);
+        } else {
+            self.reposition_cursor(&id, which);
+        }
     }
 
     /// Put `selectable`'s cursor on the item with `id`.
@@ -1511,13 +1518,7 @@ impl App {
 
         if was_searching {
             self.state.tracks_search_term.clear();
-            self.reveal_track(&anchor);
-            // show the album header above the track we landed on
-            let row = self.state.selected_track.selected().unwrap_or(0);
-            let view = self.track_view();
-            if let Some((header_row, _)) = view.header_at_or_above(&self.tracks, row) {
-                self.state.selected_track = self.state.selected_track.with_offset(header_row);
-            }
+            self.land_on_track(&anchor);
         }
     }
 

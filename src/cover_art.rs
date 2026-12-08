@@ -4,15 +4,142 @@ Cover art for the current song
     - Finds the cached image, or asks the database worker to download it
     - Fits the decoded image to the box it is drawn in
     - Takes the accent colour from the cover when `auto_color` is on
+    - Keeps the small covers the discography draws beside each album (`AlbumCovers`)
 -------------------------- */
 use crate::database::database::{Command, DownloadCommand};
 use crate::helpers::LogErr;
 use crate::tui::{App, Song};
 use dirs::data_dir;
+use image::imageops::FilterType;
 use ratatui::layout::Size;
 use ratatui::style::Color;
 use ratatui_image::picker::Picker;
+use ratatui_image::protocol::StatefulProtocol;
+use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 use std::path::PathBuf;
+use std::sync::mpsc::{channel, Receiver, Sender};
+
+/// Whole cover size in pixels, and the rows of it shown.
+type Fit = ((u32, u32), Range<u16>);
+
+struct Cover {
+    /// Square, at full cover size.
+    source: image::DynamicImage,
+    fitted: Option<(Fit, Box<StatefulProtocol>)>,
+}
+
+/// Discography album covers by album id, loaded off the render path.
+pub(crate) struct AlbumCovers {
+    dir: PathBuf,
+    /// `None` while loading or not on disk.
+    covers: HashMap<String, Option<Cover>>,
+    tx: Sender<(String, Option<image::DynamicImage>)>,
+    rx: Receiver<(String, Option<image::DynamicImage>)>,
+}
+
+impl AlbumCovers {
+    pub(crate) fn new(dir: &str) -> Self {
+        let (tx, rx) = channel();
+        Self { dir: PathBuf::from(dir), covers: HashMap::new(), tx, rx }
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.covers.clear();
+    }
+
+    /// The cover fitted exactly to `cells` and cut to its `shown` rows, once loaded. The first
+    /// ask starts the load, at `edge` pixels.
+    pub(crate) fn get(
+        &mut self,
+        album_id: &str,
+        edge: u32,
+        cells: Size,
+        shown: Range<u16>,
+        picker: &Picker,
+    ) -> Option<&mut StatefulProtocol> {
+        if !self.covers.contains_key(album_id) {
+            self.covers.insert(album_id.to_string(), None);
+            let (dir, id, tx) = (self.dir.clone(), album_id.to_string(), self.tx.clone());
+            tokio::task::spawn_blocking(move || {
+                let image = Self::load(&dir, &id, edge);
+                let _ = tx.send((id, image));
+            });
+        }
+        let Cover { source, fitted } = self.covers.get_mut(album_id)?.as_mut()?;
+
+        let font = picker.font_size();
+        let pixels =
+            (cells.width as u32 * font.width as u32, cells.height as u32 * font.height as u32);
+        // refit only when the box or the cut changes
+        let key = (pixels, shown.clone());
+        if fitted.as_ref().is_none_or(|(fitted_to, _)| *fitted_to != key) {
+            let mut image = source.resize_to_fill(pixels.0, pixels.1, FilterType::Triangle);
+            if shown != (0..cells.height) {
+                let row = font.height as u32;
+                image =
+                    image.crop_imm(0, shown.start as u32 * row, pixels.0, shown.len() as u32 * row);
+            }
+            *fitted = Some((key, Box::new(picker.new_resize_protocol(image))));
+        }
+        fitted.as_mut().map(|(_, protocol)| protocol.as_mut())
+    }
+
+    /// Square-cropped to `edge` pixels. A file that won't decode is deleted so it's fetched again.
+    fn load(dir: &std::path::Path, album_id: &str, edge: u32) -> Option<image::DynamicImage> {
+        let path = std::fs::read_dir(dir).ok()?.flatten().map(|file| file.path()).find(|path| {
+            let name = path.file_name().map_or_else(Default::default, |n| n.to_string_lossy());
+            // a download still being written
+            name.contains(album_id) && !name.ends_with(".part")
+        })?;
+        let Some(image) = image::ImageReader::open(&path).ok().and_then(|r| r.decode().ok()) else {
+            log::warn!("Cached cover art for {} was invalid, removing…", album_id);
+            let _ = std::fs::remove_file(&path).log_warn("remove invalid cover art");
+            return None;
+        };
+        if image.width() == 0 || image.height() == 0 {
+            return None;
+        }
+        Some(image.resize_to_fill(edge, edge, FilterType::Lanczos3))
+    }
+
+    /// Takes in finished loads; true if any became drawable.
+    pub(crate) fn poll(&mut self) -> bool {
+        let mut ready = false;
+        while let Ok((id, image)) = self.rx.try_recv() {
+            // dropped meanwhile if not in the map
+            if let (Some(slot @ None), Some(source)) = (self.covers.get_mut(&id), image) {
+                *slot = Some(Cover { source, fitted: None });
+                ready = true;
+            }
+        }
+        ready
+    }
+
+    /// Forgets a cover that wasn't on disk, so the next frame loads the download.
+    pub(crate) fn downloaded(&mut self, album_id: &str) {
+        if matches!(self.covers.get(album_id), Some(None)) {
+            self.covers.remove(album_id);
+        }
+    }
+}
+
+/// Album ids with a cover file in `dir`.
+pub(crate) fn covers_on_disk(dir: &std::path::Path) -> HashSet<String> {
+    let Ok(files) = std::fs::read_dir(dir) else {
+        return HashSet::new();
+    };
+    files
+        .flatten()
+        .filter_map(|file| {
+            let name = file.file_name().to_string_lossy().into_owned();
+            if name.ends_with(".part") {
+                return None;
+            }
+            name.split('.').next().map(str::to_string)
+        })
+        .collect()
+}
 
 impl App {
     /// Set `picker` from the config and theme. The terminal is queried once at startup, art on
@@ -34,6 +161,32 @@ impl App {
             picker.set_background_color(Some(image::Rgba([r, g, b, 255])));
         }
         self.picker = Some(picker);
+        // fitted for the old picker
+        self.album_covers.clear();
+    }
+
+    pub(crate) fn poll_album_covers(&mut self) {
+        if self.album_covers.poll() {
+            self.dirty = true;
+        }
+    }
+
+    /// Has the worker fetch the open discography's covers, and drops other artists'.
+    pub(crate) fn prefetch_album_covers(&mut self) {
+        if !self.preferences.album_covers || self.picker.is_none() {
+            return;
+        }
+        let ids = self
+            .tracks
+            .iter()
+            .filter_map(|track| track.header_album_id())
+            .map(str::to_string)
+            .collect::<Vec<_>>();
+        self.album_covers.covers.retain(|id, _| ids.contains(id));
+        if self.client.is_some() {
+            let command = Command::Download(DownloadCommand::AlbumCovers { album_ids: ids });
+            let _ = self.db.cmd_tx.try_send(command).log_dbg("queue album covers");
+        }
     }
 
     pub(crate) fn is_iterm2() -> bool {

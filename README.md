@@ -568,6 +568,8 @@ collapsed, or auto (collapses artists with more than 5 albums).
 
 ![album-collapsing](.github/album_collapsing.png)
 
+The same popup toggles album covers beside the discography (needs `art`).
+
 ## Zen Mode
 
 Press `z` for a fullscreen now-playing view — cover art, synced lyrics, progress bar, nothing else. `Esc` or `z` to

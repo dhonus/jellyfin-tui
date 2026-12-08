@@ -322,6 +322,8 @@ pub struct App {
     /// The cell box `cover_art` was cropped for. `None` means uncropped.
     pub cover_art_fitted: Option<(u16, u16)>,
     pub(crate) cover_art_dir: String,
+    /// Discography album covers.
+    pub(crate) album_covers: crate::cover_art::AlbumCovers,
     pub picker: Option<Picker>,
     /// What the terminal answered at startup; `picker` is this plus the theme's background.
     pub(crate) terminal_picker: Option<Picker>,
@@ -607,6 +609,7 @@ impl App {
             cover_art_path: String::from(""),
             cover_art_source: None,
             cover_art_fitted: None,
+            album_covers: crate::cover_art::AlbumCovers::new(&cover_art_dir),
             cover_art_dir,
             picker: None,
             terminal_picker: None,
