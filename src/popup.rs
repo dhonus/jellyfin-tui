@@ -32,7 +32,7 @@ use ratatui::{
     layout::{Constraint, Flex, Layout, Rect},
     prelude::Text,
     style::{self, Style, Stylize},
-    widgets::{Clear, List, ListItem},
+    widgets::{Clear, List, ListItem, ListState, ScrollbarState},
     Frame,
 };
 use serde::{Deserialize, Serialize};
@@ -381,12 +381,8 @@ pub(crate) fn selectable_row(rows: &[PopupAction], start: usize, forward: bool) 
 }
 
 pub(crate) fn section_row(rows: &[PopupAction], selected: usize, forward: bool) -> Option<usize> {
-    let starts: Vec<usize> = rows
-        .iter()
-        .enumerate()
-        .filter(|(_, row)| row.has(HEADING) && !row.label.is_empty())
-        .map(|(i, _)| i + 1)
-        .collect();
+    let starts: Vec<usize> =
+        rows.iter().enumerate().filter(|(_, row)| row.has(HEADING)).map(|(i, _)| i + 1).collect();
     if forward {
         starts.iter().find(|&&start| start > selected).copied()
     } else {
@@ -418,8 +414,21 @@ impl PopupAction {
     }
 }
 
+/// Entries indented under their headings.
+fn grouped(groups: Vec<(&str, Vec<PopupAction>)>) -> Vec<PopupAction> {
+    let mut rows = vec![];
+    for (heading, actions) in groups {
+        rows.push(PopupAction::new(heading, PopupCommand::None, HEADING));
+        rows.extend(actions.into_iter().map(|mut action| {
+            action.label = format!("  {}", action.label);
+            action
+        }));
+    }
+    rows
+}
+
 /// Drops `online` actions while offline, and non-`multi` ones on a root menu with a live
-/// selection.
+/// selection, then any heading left with nothing under it.
 pub(crate) fn filter_options(
     options: Vec<PopupAction>,
     menu: &PopupMenu,
@@ -427,11 +436,20 @@ pub(crate) fn filter_options(
     selecting: bool,
 ) -> Vec<PopupAction> {
     let filter_multi = selecting && is_track_root(menu);
-    options
-        .into_iter()
-        .filter(|o| !(offline && o.has(ONLINE)))
-        .filter(|o| !filter_multi || o.has(MULTI))
-        .collect()
+    let mut rows = vec![];
+    let mut heading = None;
+    for option in options {
+        if option.has(HEADING) {
+            heading = (!filter_multi).then_some(option);
+            continue;
+        }
+        if (offline && option.has(ONLINE)) || (filter_multi && !option.has(MULTI)) {
+            continue;
+        }
+        rows.extend(heading.take());
+        rows.push(option);
+    }
+    rows
 }
 
 /// Menus whose entries are actions on the current row. Only these get the MULTI filter.
@@ -531,46 +549,80 @@ impl PopupMenu {
                 PopupAction::new("Ok", PopupCommand::Ok, NONE),
             ],
             // ---------- Global commands ---------- //
-            PopupMenu::GlobalRoot { track_based_art, player_layout, downloading, .. } => vec![
-                PopupAction::new(
-                    "Synchronize with Jellyfin (runs every hour)",
-                    PopupCommand::Refresh,
-                    ONLINE,
-                ),
-                PopupAction::new("Run a Jellyfin task", PopupCommand::RunScheduledTasks, ONLINE),
-                PopupAction::new("Sleep Timer", PopupCommand::SleepTimer, NONE),
-                PopupAction::new(
-                    format!(
-                        "Cover art source ({})",
-                        if *track_based_art { "track" } else { "album" }
+            PopupMenu::GlobalRoot { track_based_art, player_layout, downloading, .. } => {
+                grouped(vec![
+                    (
+                        "Playback",
+                        vec![PopupAction::new("Sleep timer", PopupCommand::SleepTimer, NONE)],
                     ),
-                    PopupCommand::CoverArtSourceSettings,
-                    NONE,
-                ),
-                PopupAction::new(
-                    format!("Player layout ({})", player_layout.label()),
-                    PopupCommand::PlayerLayoutSettings,
-                    NONE,
-                ),
-                PopupAction::new("Theme", PopupCommand::GlobalSetTheme, NONE),
-                PopupAction::new("Select music libraries", PopupCommand::SelectLibraries, NONE),
-                PopupAction::new(
-                    "Repair offline downloads (could take a minute)",
-                    PopupCommand::OfflineRepair,
-                    NONE,
-                ),
-                PopupAction::new(
-                    "Stop downloading and abort queued",
-                    PopupCommand::CancelDownloads,
-                    ONLINE,
-                )
-                .style(Style::default().fg(if *downloading {
-                    style::Color::Red
-                } else {
-                    style::Color::DarkGray
-                })),
-                PopupAction::new("Reset section widths", PopupCommand::ResetSectionWidths, NONE),
-            ],
+                    (
+                        "Appearance",
+                        vec![
+                            PopupAction::new("Theme", PopupCommand::GlobalSetTheme, NONE),
+                            PopupAction::new(
+                                format!("Player layout ({})", player_layout.label()),
+                                PopupCommand::PlayerLayoutSettings,
+                                NONE,
+                            ),
+                            PopupAction::new(
+                                format!(
+                                    "Cover art source ({})",
+                                    if *track_based_art { "track" } else { "album" }
+                                ),
+                                PopupCommand::CoverArtSourceSettings,
+                                NONE,
+                            ),
+                            PopupAction::new(
+                                "Reset section widths",
+                                PopupCommand::ResetSectionWidths,
+                                NONE,
+                            ),
+                        ],
+                    ),
+                    (
+                        "Library",
+                        vec![
+                            PopupAction::new(
+                                "Select music libraries",
+                                PopupCommand::SelectLibraries,
+                                NONE,
+                            ),
+                            PopupAction::new(
+                                "Synchronize with Jellyfin (runs every hour)",
+                                PopupCommand::Refresh,
+                                ONLINE,
+                            ),
+                            PopupAction::new(
+                                "Run a Jellyfin task",
+                                PopupCommand::RunScheduledTasks,
+                                ONLINE,
+                            ),
+                        ],
+                    ),
+                    (
+                        "Downloads",
+                        vec![
+                            PopupAction::new(
+                                "Repair offline downloads (could take a minute)",
+                                PopupCommand::OfflineRepair,
+                                NONE,
+                            ),
+                            PopupAction::new(
+                                "Stop downloading and abort queued",
+                                PopupCommand::CancelDownloads,
+                                ONLINE,
+                            )
+                            .style(Style::default().fg(
+                                if *downloading {
+                                    style::Color::Red
+                                } else {
+                                    style::Color::DarkGray
+                                },
+                            )),
+                        ],
+                    ),
+                ])
+            }
             PopupMenu::GlobalRunScheduledTask { tasks } => {
                 let mut actions = vec![];
                 let mut categories =
@@ -656,21 +708,21 @@ impl PopupMenu {
                     sections.push(("Custom", custom.clone()));
                 }
 
-                let mut actions = vec![];
-                for (heading, themes) in sections {
-                    if !actions.is_empty() {
-                        actions.push(PopupAction::new("", PopupCommand::None, HEADING));
-                    }
-                    actions.push(PopupAction::new(heading, PopupCommand::None, HEADING));
-                    actions.extend(themes.into_iter().map(|t| {
-                        PopupAction::new(
-                            format!("  {}", t.name),
-                            PopupCommand::SetTheme { theme: t },
-                            NONE,
-                        )
-                    }));
-                }
-                actions
+                grouped(
+                    sections
+                        .into_iter()
+                        .map(|(heading, themes)| {
+                            let rows = themes.into_iter().map(|t| {
+                                PopupAction::new(
+                                    t.name.clone(),
+                                    PopupCommand::SetTheme { theme: t },
+                                    NONE,
+                                )
+                            });
+                            (heading, rows.collect())
+                        })
+                        .collect(),
+                )
             }
             PopupMenu::GlobalSleepTimer { minutes, sleep_timer_enabled } => {
                 vec![
@@ -798,19 +850,42 @@ impl PopupMenu {
                 actions
             }
             // ---------- Playlists ----------
-            PopupMenu::PlaylistRoot { .. } => vec![
-                PopupAction::new("Play", PopupCommand::Play, NONE),
-                PopupAction::new("Append to main queue", PopupCommand::Append, NONE),
-                PopupAction::new("Append to temporary queue", PopupCommand::AppendTemporary, NONE),
-                PopupAction::new("Rename", PopupCommand::Rename, ONLINE),
-                PopupAction::new("Download all tracks", PopupCommand::Download, ONLINE),
-                PopupAction::new("Remove downloaded tracks", PopupCommand::RemoveDownload, ONLINE),
-                PopupAction::new("Create new playlist", PopupCommand::Create, ONLINE),
-                PopupAction::new("Change filter", PopupCommand::ChangeFilter, NONE),
-                PopupAction::new("Change sort order", PopupCommand::ChangeOrder, NONE),
-                PopupAction::new("Delete", PopupCommand::Delete, ONLINE)
-                    .style(Style::default().fg(style::Color::Red)),
-            ],
+            PopupMenu::PlaylistRoot { .. } => grouped(vec![
+                (
+                    "Play",
+                    vec![
+                        PopupAction::new("Play", PopupCommand::Play, NONE),
+                        PopupAction::new("Append to main queue", PopupCommand::Append, NONE),
+                        PopupAction::new(
+                            "Append to temporary queue",
+                            PopupCommand::AppendTemporary,
+                            NONE,
+                        ),
+                    ],
+                ),
+                (
+                    "This playlist",
+                    vec![
+                        PopupAction::new("Rename", PopupCommand::Rename, ONLINE),
+                        PopupAction::new("Download all tracks", PopupCommand::Download, ONLINE),
+                        PopupAction::new(
+                            "Remove downloaded tracks",
+                            PopupCommand::RemoveDownload,
+                            ONLINE,
+                        ),
+                        PopupAction::new("Delete", PopupCommand::Delete, ONLINE)
+                            .style(Style::default().fg(style::Color::Red)),
+                    ],
+                ),
+                (
+                    "All playlists",
+                    vec![
+                        PopupAction::new("Create new playlist", PopupCommand::Create, ONLINE),
+                        PopupAction::new("Change filter", PopupCommand::ChangeFilter, NONE),
+                        PopupAction::new("Change sort order", PopupCommand::ChangeOrder, NONE),
+                    ],
+                ),
+            ]),
             PopupMenu::PlaylistSetName { new_name, .. } => {
                 vec![
                     PopupAction::new(
@@ -866,56 +941,73 @@ impl PopupMenu {
                 PopupAction::new("Show favorites first", PopupCommand::ShowFavoritesFirst, NONE),
             ],
             // ---------- Tracks ---------- //
-            PopupMenu::TrackRoot { track, transcoding, now_playing_name, album_covers } => vec![
-                PopupAction::new(
-                    match now_playing_name {
-                        Some(name) => format!("Locate now-playing ({})", name),
-                        None => "Locate now-playing track".to_string(),
-                    },
-                    PopupCommand::JumpToCurrent,
-                    NONE,
-                ),
-                PopupAction::new("Append to main queue", PopupCommand::Append, NONE),
-                PopupAction::new("Append to temporary queue", PopupCommand::AppendTemporary, NONE),
-                PopupAction::new(
-                    "Add to playlist",
-                    PopupCommand::AddToPlaylist { playlist_id: String::new() },
-                    ONLINE | MULTI,
-                ),
-                PopupAction::new("Instant Mix", PopupCommand::InstantMix, ONLINE),
-                PopupAction::new(
-                    if track.disliked {
-                        "Remove dislike".to_string()
-                    } else {
-                        "Dislike track".to_string()
-                    },
-                    PopupCommand::Dislike,
-                    NONE,
-                ),
-                PopupAction::new(
-                    if *transcoding {
-                        "Copy URL to clipboard (transcoded)".to_string()
-                    } else {
-                        "Copy URL to clipboard".to_string()
-                    },
-                    PopupCommand::CopyUrl,
-                    ONLINE,
-                ),
-                PopupAction::new(
-                    "Copy Last.fm album URL to clipboard",
-                    PopupCommand::CopyLastfmUrl,
-                    ONLINE,
-                ),
-                PopupAction::new("Re-fetch artwork", PopupCommand::FetchArt, ONLINE),
-                // preferences last, below every action
-                PopupAction::new("Album order", PopupCommand::ChangeOrder, NONE),
-                PopupAction::new("Album collapsing", PopupCommand::AlbumCollapseSettings, NONE),
-                PopupAction::new(
-                    format!("Album covers ({})", if *album_covers { "on" } else { "off" }),
-                    PopupCommand::ToggleAlbumCovers,
-                    NONE,
-                ),
-            ],
+            PopupMenu::TrackRoot { track, transcoding, now_playing_name, album_covers } => {
+                // on a header these act on the whole album
+                let mut row = vec![
+                    PopupAction::new("Append to main queue", PopupCommand::Append, NONE),
+                    PopupAction::new(
+                        "Append to temporary queue",
+                        PopupCommand::AppendTemporary,
+                        NONE,
+                    ),
+                    PopupAction::new(
+                        "Add to playlist",
+                        PopupCommand::AddToPlaylist { playlist_id: String::new() },
+                        ONLINE | MULTI,
+                    ),
+                    PopupAction::new("Instant Mix", PopupCommand::InstantMix, ONLINE),
+                ];
+                let album = vec![
+                    PopupAction::new("Copy Last.fm URL", PopupCommand::CopyLastfmUrl, ONLINE),
+                    PopupAction::new("Re-fetch artwork", PopupCommand::FetchArt, ONLINE),
+                ];
+                let mut groups = vec![(
+                    "Now playing",
+                    vec![PopupAction::new(
+                        match now_playing_name {
+                            Some(name) => format!("Locate {}", name),
+                            None => "Locate".to_string(),
+                        },
+                        PopupCommand::JumpToCurrent,
+                        NONE,
+                    )],
+                )];
+                if track.is_album_header() {
+                    row.extend(album);
+                    groups.push(("Album", row));
+                } else {
+                    row.extend([
+                        PopupAction::new(
+                            if track.disliked { "Remove dislike" } else { "Dislike" },
+                            PopupCommand::Dislike,
+                            NONE,
+                        ),
+                        PopupAction::new(
+                            if *transcoding { "Copy URL (transcoded)" } else { "Copy URL" },
+                            PopupCommand::CopyUrl,
+                            ONLINE,
+                        ),
+                    ]);
+                    groups.extend([("Track", row), ("Album", album)]);
+                }
+                groups.push((
+                    "Settings",
+                    vec![
+                        PopupAction::new("Album order", PopupCommand::ChangeOrder, NONE),
+                        PopupAction::new(
+                            "Album collapsing",
+                            PopupCommand::AlbumCollapseSettings,
+                            NONE,
+                        ),
+                        PopupAction::new(
+                            format!("Album covers ({})", if *album_covers { "on" } else { "off" }),
+                            PopupCommand::ToggleAlbumCovers,
+                            NONE,
+                        ),
+                    ],
+                ));
+                grouped(groups)
+            }
             PopupMenu::QueueTrackRoot { .. } => vec![
                 PopupAction::new("Locate this track", PopupCommand::LocateSelected, NONE),
                 PopupAction::new("Locate now-playing track", PopupCommand::JumpToCurrent, NONE),
@@ -1895,6 +1987,12 @@ impl crate::tui::App {
                     // the whole selection if there is one, else this row
                     if let Some(track_ids) = self.selected_track_ids() {
                         self.open_add_to_playlist(track_ids);
+                    } else if let Some(album_id) = track.header_album_id() {
+                        let track_ids = crate::discography::album_tracks(&self.tracks, album_id)
+                            .into_iter()
+                            .map(|t| t.id.clone())
+                            .collect();
+                        self.open_add_to_playlist(track_ids);
                     } else {
                         self.popup.current_menu = Some(PopupMenu::TrackAddToPlaylist {
                             track_name: track.name,
@@ -2464,9 +2562,13 @@ impl crate::tui::App {
                     self.popup.selected.select(Some(1));
                 }
                 PopupCommand::Cancel => {
-                    self.popup.current_menu =
-                        Some(PopupMenu::PlaylistRoot { playlist_name: playlist_name.clone() });
-                    self.popup.selected.select(Some(3));
+                    let menu = PopupMenu::PlaylistRoot { playlist_name: playlist_name.clone() };
+                    let rename = self
+                        .visible_options(&menu)
+                        .iter()
+                        .position(|o| matches!(o.action, PopupCommand::Rename));
+                    self.popup.current_menu = Some(menu);
+                    self.popup.selected.select(rename.or(Some(0)));
                 }
                 _ => {}
             },
@@ -2883,8 +2985,7 @@ impl crate::tui::App {
         self.popup.global = global;
 
         if self.state.active_section == ActiveSection::Popup {
-            self.state.active_section = self.state.last_section;
-            self.popup.current_menu = None;
+            self.close_popup();
         } else {
             if !global && self.state.active_section == ActiveSection::Queue {
                 if self.client.is_some() {
@@ -2894,6 +2995,8 @@ impl crate::tui::App {
                 self.state.last_section = self.state.active_section;
                 self.state.active_section = ActiveSection::Popup;
                 self.popup.current_menu = None;
+                // a fresh list, not the last popup's scroll
+                self.popup.selected = ListState::default();
             }
         }
     }
@@ -3106,7 +3209,10 @@ impl crate::tui::App {
             let [popup_area] = Layout::horizontal([Constraint::Length(width)])
                 .flex(Flex::Center)
                 .areas(Rect { height, ..area });
-            let label_width = (width as usize).saturating_sub(2 + cursor_width);
+            // more rows than fit: a scrollbar takes the last column
+            let scrolls = self.popup.displayed_options.len() > height.saturating_sub(2) as usize;
+            let label_width =
+                (width as usize).saturating_sub(2 + cursor_width + usize::from(scrolls));
 
             let items = self
                 .popup
@@ -3132,9 +3238,7 @@ impl crate::tui::App {
                     }
                     let row = ListItem::new(Self::ellipsize(item, label_width));
                     match self.theme.resolve_opt(&self.theme.album_header_background) {
-                        Some(bg) if action.has(HEADING) && !action.label.is_empty() => {
-                            row.style(Style::default().bg(bg))
-                        }
+                        Some(bg) if action.has(HEADING) => row.style(Style::default().bg(bg)),
                         _ => row,
                     }
                 })
@@ -3169,6 +3273,11 @@ impl crate::tui::App {
             frame.render_widget(Clear, popup_area); // clears the background
 
             frame.render_stateful_widget(list, popup_area, &mut self.popup.selected);
+            if scrolls {
+                let mut scroll = ScrollbarState::new(self.popup.displayed_options.len())
+                    .position(self.popup.selected.selected().unwrap_or(0));
+                crate::ui::render_scrollbar(frame, popup_area, &mut scroll, &self.theme);
+            }
         }
 
         Some(())

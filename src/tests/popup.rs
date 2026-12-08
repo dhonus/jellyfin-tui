@@ -246,8 +246,8 @@ fn cursor_skips_headings_and_stops_at_the_ends() {
     assert_eq!(selectable_row(&rows, last + 1, true), None);
 
     let light = rows.iter().position(|r| r.label == "Light").unwrap();
-    assert_eq!(selectable_row(&rows, light - 1, true), Some(light + 1));
-    assert_eq!(selectable_row(&rows, light, false), Some(light - 2));
+    assert_eq!(selectable_row(&rows, light, true), Some(light + 1));
+    assert_eq!(selectable_row(&rows, light, false), Some(light - 1));
 }
 
 #[test]
@@ -307,4 +307,41 @@ fn search_finds_themes_but_not_headings() {
     let found = search_ranked_refs(&rows, "dark", true);
     assert!(!found.is_empty());
     assert!(found.iter().all(|r| !r.has(HEADING)));
+}
+
+fn discography_popup(header: bool) -> PopupMenu {
+    let mut track = crate::client::DiscographySong::default();
+    if header {
+        track.id = format!("{}album", crate::discography::ALBUM_HEADER_PREFIX);
+    }
+    PopupMenu::TrackRoot { track, transcoding: false, now_playing_name: None, album_covers: false }
+}
+
+fn headings(rows: &[PopupAction]) -> Vec<&str> {
+    rows.iter().filter(|r| r.has(HEADING)).map(|r| r.label.as_str()).collect()
+}
+
+#[test]
+fn the_discography_popup_groups_now_playing_row_album_and_settings() {
+    let menu = discography_popup(false);
+    let rows = filter_options(menu.options(&Symbols::default()), &menu, false, false);
+    assert_eq!(headings(&rows), ["Now playing", "Track", "Album", "Settings"]);
+}
+
+#[test]
+fn on_an_album_header_only_album_actions_are_offered() {
+    let menu = discography_popup(true);
+    let rows = filter_options(menu.options(&Symbols::default()), &menu, false, false);
+    assert_eq!(headings(&rows), ["Now playing", "Album", "Settings"]);
+    assert!(!rows
+        .iter()
+        .any(|r| matches!(r.action, PopupCommand::Dislike | PopupCommand::CopyUrl)));
+}
+
+#[test]
+fn a_group_filtered_empty_loses_its_heading() {
+    // offline, the album group's entries all need a server
+    let menu = discography_popup(false);
+    let rows = filter_options(menu.options(&Symbols::default()), &menu, true, false);
+    assert_eq!(headings(&rows), ["Now playing", "Track", "Settings"]);
 }

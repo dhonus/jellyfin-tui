@@ -2109,10 +2109,9 @@ impl App {
 
         self.render_progress(frame, progress_area, current_song);
 
-        // leaving is the only thing zen changes - every other key is the one it always was
         let hint = Line::from(vec![
+            "Exit ".fg(self.theme.resolve(&self.theme.foreground)),
             self.key_hint(&Action::Cancel, "<Esc>").fg(self.theme.primary_color).bold(),
-            " to exit".fg(self.theme.resolve(&self.theme.foreground)),
         ])
         .centered();
 
