@@ -457,14 +457,21 @@ pub fn try_load_keymap(
 impl App {
     /// Poll for events and handle them
     pub async fn process_terminal_events(&mut self) -> io::Result<()> {
-        let idle_ms = self.recent_input_activity.elapsed().as_millis();
-        let timeout = match idle_ms {
-            0..=300 => Duration::from_millis(0),
-            301..=2000 => Duration::from_millis(2),
-            _ => Duration::from_millis(5),
+        // input cuts the wait short. No wait with a frame owed, a short one mid-fade
+        let mut timeout = if self.dirty {
+            Duration::ZERO
+        } else {
+            match self.recent_input_activity.elapsed().as_millis() {
+                0..=300 => Duration::ZERO,
+                301..=2000 => Duration::from_millis(2),
+                _ if self.theme.is_lerping(self.auto_color_fade_ms) => Duration::from_millis(14),
+                _ => Duration::from_millis(48),
+            }
         };
 
         while event::poll(timeout)? {
+            // drain the rest without waiting
+            timeout = Duration::ZERO;
             match event::read()? {
                 Event::Key(k) => {
                     self.recent_input_activity = tokio::time::Instant::now();

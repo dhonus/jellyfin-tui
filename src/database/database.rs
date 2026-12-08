@@ -1340,11 +1340,12 @@ async fn track_process_queued_download(
 ) -> Option<tokio::task::JoinHandle<()>> {
     let mut cancel_rx = cancel_tx.subscribe();
 
+    // WHERE must match idx_tracks_download_pending exactly, this runs every second
     if let Ok(record) = sqlx::query_as::<_, (String, String, String)>(
         "
         SELECT id, album_id, track
         FROM tracks
-        WHERE download_status = 'Queued' OR download_status = 'Downloading'
+        WHERE download_status IN ('Queued', 'Downloading')
         ORDER BY
             COALESCE(CAST(json_extract(track, '$.IndexNumber') AS INTEGER), 999999) ASC,
             CASE download_status

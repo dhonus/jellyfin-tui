@@ -814,7 +814,9 @@ impl App {
         // let selected_track = self.get_id_of_selected(&self.tracks, Selectable::Track);
         let selected_track = match self.state.active_tab {
             ActiveTab::Library => self.get_id_of_selected(&self.tracks, Selectable::Track),
-            ActiveTab::Albums => self.get_id_of_selected(&self.album_tracks, Selectable::Track),
+            ActiveTab::Albums => {
+                self.get_id_of_selected(&self.album_tracks, Selectable::AlbumTrack)
+            }
             _ => return,
         };
         if current_track.is_some() && current_track.unwrap().id == selected_track {
@@ -923,29 +925,23 @@ impl App {
                 if track.is_album_header() {
                     let duration = helpers::format_ticks(track.run_time_ticks);
 
-                    let album_id = track.header_album_id().unwrap_or_default().to_string();
+                    let album_id = track.header_album_id().unwrap_or_default();
+                    // by position, a lookup by id scans the whole discography
+                    let album = &self.tracks[crate::discography::album_span(&self.tracks, model)];
 
-                    let (any_queued, any_downloading, any_not_downloaded, all_downloaded) =
-                        crate::discography::album_tracks(&self.tracks, &album_id).into_iter().fold(
-                            (false, false, false, true),
-                            |(aq, ad, and, all), track| {
-                                (
-                                    aq || matches!(track.download_status, DownloadStatus::Queued),
-                                    ad || matches!(
-                                        track.download_status,
-                                        DownloadStatus::Downloading
-                                    ),
-                                    and || matches!(
-                                        track.download_status,
-                                        DownloadStatus::NotDownloaded
-                                    ),
-                                    all && matches!(
-                                        track.download_status,
-                                        DownloadStatus::Downloaded
-                                    ),
-                                )
-                            },
-                        );
+                    let (any_queued, any_downloading, any_not_downloaded, all_downloaded) = album
+                        .iter()
+                        .fold((false, false, false, true), |(aq, ad, and, all), track| {
+                            (
+                                aq || matches!(track.download_status, DownloadStatus::Queued),
+                                ad || matches!(track.download_status, DownloadStatus::Downloading),
+                                and || matches!(
+                                    track.download_status,
+                                    DownloadStatus::NotDownloaded
+                                ),
+                                all && matches!(track.download_status, DownloadStatus::Downloaded),
+                            )
+                        });
 
                     let download_status =
                         match (any_queued, any_downloading, all_downloaded, any_not_downloaded) {
@@ -963,18 +959,14 @@ impl App {
                     // a collapsed album hides the now-playing highlight, so surface it on the
                     // header.
                     let plays_hidden_current =
-                        plays_current && self.collapsed_albums.contains(&album_id);
+                        plays_current && self.collapsed_albums.contains(album_id);
                     // tick once the whole album is marked, dot while only part of it is
                     let album_mark = if select_mode {
-                        let tracks = crate::discography::album_tracks(&self.tracks, &album_id);
-                        let total = tracks.iter().filter(|t| !t.is_album_header()).count();
-                        let marked = tracks
-                            .iter()
-                            .filter(|t| !t.is_album_header() && self.select.is_selected(&t.id))
-                            .count();
+                        let marked =
+                            album.iter().filter(|t| self.select.is_selected(&t.id)).count();
                         match marked {
                             0 => crate::ui::Mark::None,
-                            n if n == total => crate::ui::Mark::Selected,
+                            n if n == album.len() => crate::ui::Mark::Selected,
                             _ => crate::ui::Mark::Partial,
                         }
                     } else {

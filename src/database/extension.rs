@@ -57,12 +57,11 @@ impl<'r> FromRow<'r, sqlx::sqlite::SqliteRow> for DownloadStatus {
 
 impl tui::App {
     pub async fn handle_database_events(&mut self) -> Result<(), Box<dyn std::error::Error>> {
-        let status = self.db.status_rx.try_recv();
-        match status {
-            Ok(status) => self.handle_database_status(status).await,
-            Err(_) => return Ok(()),
+        // drain them all, one per tick costs a frame per message
+        while let Ok(status) = self.db.status_rx.try_recv() {
+            self.handle_database_status(status).await;
+            self.dirty = true;
         }
-        self.dirty = true;
         Ok(())
     }
 

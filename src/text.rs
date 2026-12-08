@@ -20,9 +20,22 @@ use unicode_segmentation::UnicodeSegmentation;
 ///
 /// Marks that change the word, like Thai tones or Indic vowel signs, are kept.
 pub fn fold_each(text: &str, mut emit: impl FnMut(char, (usize, usize))) {
+    if text.is_ascii() {
+        return text
+            .bytes()
+            .enumerate()
+            .for_each(|(at, b)| emit(b.to_ascii_lowercase() as char, (at, at + 1)));
+    }
     // the last char, kept until we know nothing composes with it
     let mut held: Option<(char, (usize, usize))> = None;
     let mut push = |c: char, range: (usize, usize)| {
+        // ASCII is never ignored, respelled or composed onto
+        if c.is_ascii() {
+            if let Some((h, at)) = held.take() {
+                emit(h, at);
+            }
+            return emit(c, range);
+        }
         if is_ignored(c) {
             return;
         }

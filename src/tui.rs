@@ -85,6 +85,8 @@ use tokio::time::Instant;
 const SLEEP_TIMER_FADE_SECS: f64 = 20.0;
 const LIBRARY_CHANGE_QUIET_SECS: u64 = 10;
 const LIBRARY_SYNC_COOLDOWN_SECS: u64 = 5 * 60;
+/// One step of the auto colour fade (~60 fps).
+const THEME_LERP_FRAME: Duration = Duration::from_millis(16);
 
 /// Decides how a notification is marked.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1745,18 +1747,20 @@ impl App {
         let _ = self.receive_mpv_state().await.log_dbg("receive mpv state");
         self.cleanup_played_tracks().await;
 
-        let current_song = self
-            .state
-            .queue
-            .get(self.state.current_playback_state.current_index)
-            .cloned()
-            .unwrap_or_default();
-
         self.report_progress_if_needed().await?;
         self.flush_debounced_requests().await;
         self.handle_lyrics_scroll().await;
-        self.handle_scrobble(&current_song).await?;
-        self.handle_song_change(&current_song).await?;
+
+        // clone only when there is a new song or a scrobble to handle
+        let current_song = self.state.queue.get(self.state.current_playback_state.current_index);
+        if self.song_changed
+            || self.should_scrobble
+            || current_song.map_or("", |s| s.id.as_str()) != self.active_song_id
+        {
+            let current_song = current_song.cloned().unwrap_or_default();
+            self.handle_scrobble(&current_song).await?;
+            self.handle_song_change(&current_song).await?;
+        }
         self.handle_discord(false).await?;
 
         self.handle_database_events().await?;
@@ -1825,11 +1829,14 @@ impl App {
             self.dirty = true;
         }
 
-        // interpolate auto color
-        let dt = (now - self.last_theme_lerp).as_millis().min(33) as u64;
-        self.last_theme_lerp = now;
-        if self.theme.tick_lerp(dt, self.auto_color_fade_ms) {
-            self.dirty = true;
+        // interpolate auto color, paced since every step is a full redraw
+        let since_lerp = now.duration_since(self.last_theme_lerp);
+        if since_lerp >= THEME_LERP_FRAME {
+            self.last_theme_lerp = now;
+            let dt = since_lerp.as_millis().min(33) as u64;
+            if self.theme.tick_lerp(dt, self.auto_color_fade_ms) {
+                self.dirty = true;
+            }
         }
 
         if self.config_watcher.poll() {
@@ -2546,7 +2553,8 @@ impl App {
         } else {
             // ratatui is an immediate mode tui which is cute, but it will be heavy on the cpu
             // we use a dirty draw flag and thread::sleep to throttle the bool check a bit
-            tokio::time::sleep(Duration::from_millis(2)).await;
+            // (blocking, a tokio timer would wake a worker thread)
+            std::thread::sleep(Duration::from_millis(2));
         }
 
         Ok(())

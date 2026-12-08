@@ -273,8 +273,13 @@ impl Theme {
         self.lerp_elapsed_ms = 0;
     }
 
+    /// Whether the primary colour is still fading.
+    pub fn is_lerping(&self, lerp_duration_ms: u64) -> bool {
+        self.lerp_elapsed_ms < lerp_duration_ms
+    }
+
     pub fn tick_lerp(&mut self, dt_ms: u64, lerp_duration_ms: u64) -> bool {
-        if self.lerp_elapsed_ms >= lerp_duration_ms {
+        if !self.is_lerping(lerp_duration_ms) {
             self.primary_color = self.target_primary;
             return false;
         }
