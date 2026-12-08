@@ -1,6 +1,6 @@
 use crate::client::{Album, Artist};
 use crate::helpers::{Preferences, Symbols};
-use crate::popup::{sort_of, PopupCommand, PopupMenu};
+use crate::popup::{sort_of, PopupCommand, PopupMenu, CURRENT};
 use crate::text::{album_artist_key, initial, sort_key};
 use crate::tui::Sort;
 
@@ -71,8 +71,8 @@ fn initial_skips_the_article() {
 #[test]
 fn album_artist_sort_is_an_album_only_menu_option() {
     let symbols = Symbols::default();
-    let options = PopupMenu::AlbumsChangeSort {}.options(&symbols);
-    let row = options.iter().position(|o| o.label == "Album artist").unwrap();
+    let options = PopupMenu::AlbumsChangeSort { sort: Sort::Ascending }.options(&symbols);
+    let row = options.iter().position(|o| o.label.ends_with(" Album artist")).unwrap();
     assert!(matches!(options[row].action, PopupCommand::AlbumArtist));
     assert!(sort_of(&options[row].action) == Some(Sort::AlbumArtist));
     assert_eq!(
@@ -80,15 +80,29 @@ fn album_artist_sort_is_an_album_only_menu_option() {
         Some(row)
     );
     for menu in [
-        PopupMenu::ArtistsChangeSort {},
-        PopupMenu::PlaylistsChangeSort {},
-        PopupMenu::TrackAlbumOrder {},
+        PopupMenu::ArtistsChangeSort { sort: Sort::Ascending },
+        PopupMenu::PlaylistsChangeSort { sort: Sort::Ascending },
+        PopupMenu::TrackAlbumOrder { sort: Sort::Ascending },
     ] {
         assert!(menu
             .options(&symbols)
             .iter()
             .all(|o| { sort_of(&o.action) != Some(Sort::AlbumArtist) }));
     }
+}
+
+#[test]
+fn the_active_sort_is_the_one_dotted_entry() {
+    let symbols = Symbols::default();
+    let options = PopupMenu::AlbumsChangeSort { sort: Sort::Random }.options(&symbols);
+    let current: Vec<_> = options.iter().filter(|o| o.has(CURRENT)).collect();
+    assert_eq!(current.len(), 1);
+    assert!(sort_of(&current[0].action) == Some(Sort::Random));
+    assert!(current[0].label.starts_with(&symbols.radio_on));
+    assert!(options
+        .iter()
+        .filter(|o| !o.has(CURRENT))
+        .all(|o| o.label.starts_with(&symbols.radio_off)));
 }
 
 #[test]

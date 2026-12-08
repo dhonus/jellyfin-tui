@@ -196,14 +196,14 @@ pub enum RadioMode {
     Continues,
 }
 
-#[derive(PartialEq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Default)]
 pub enum Filter {
     Normal,
     #[default]
     FavoritesFirst,
 }
 
-#[derive(PartialEq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Default)]
 pub enum Sort {
     #[default]
     Ascending,

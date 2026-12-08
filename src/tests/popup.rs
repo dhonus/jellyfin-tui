@@ -3,7 +3,7 @@ use crate::helpers::{State, Symbols};
 use crate::keyboard::ActiveSection;
 use crate::popup::{
     filter_options, is_track_root, open_queue_track_popup, section_row, selectable_row,
-    PopupAction, PopupCommand, PopupMenu, PopupState, HEADING, MULTI, NONE,
+    PopupAction, PopupCommand, PopupMenu, PopupState, CURRENT, HEADING, MULTI, NONE,
 };
 use crate::text::{search_ranked_refs, Searchable};
 use crate::themes::theme::Theme;
@@ -189,7 +189,8 @@ fn custom_theme(name: &str) -> Theme {
 }
 
 fn rows_with(custom: Vec<Theme>) -> Vec<PopupAction> {
-    PopupMenu::GlobalPickTheme { custom }.options(&Symbols::default())
+    PopupMenu::GlobalPickTheme { custom, current: "Gruvbox Light".into() }
+        .options(&Symbols::default())
 }
 
 fn rows() -> Vec<PopupAction> {
@@ -223,9 +224,14 @@ fn every_builtin_theme_is_listed_once() {
 fn custom_themes_close_the_list_under_their_own_heading() {
     let rows = rows();
     let custom = rows.iter().position(|r| r.label == "Custom").unwrap();
-    let names: Vec<_> = rows[custom + 1..].iter().map(|r| r.label.trim()).collect();
+    let names: Vec<_> = rows[custom + 1..]
+        .iter()
+        .map(|r| match &r.action {
+            PopupCommand::SetTheme { theme } => theme.name.as_str(),
+            _ => "",
+        })
+        .collect();
     assert_eq!(names, ["Mine", "Also Mine"]);
-    assert!(rows[custom + 1..].iter().all(|r| matches!(r.action, PopupCommand::SetTheme { .. })));
 }
 
 #[test]
@@ -251,10 +257,14 @@ fn cursor_skips_headings_and_stops_at_the_ends() {
 }
 
 #[test]
-fn only_the_named_theme_counts_as_applied() {
-    let applied: Vec<_> = rows().into_iter().filter(|r| r.applies_theme("Gruvbox Light")).collect();
-    assert_eq!(applied.len(), 1);
-    assert_eq!(applied[0].label.trim(), "Gruvbox Light");
+fn only_the_current_theme_is_dotted() {
+    let symbols = Symbols::default();
+    let rows = rows();
+    let dotted: Vec<_> = rows.iter().filter(|r| r.label.contains(&symbols.radio_on)).collect();
+    assert_eq!(dotted.len(), 1);
+    assert!(dotted[0].has(CURRENT));
+    assert_eq!(dotted[0].label.trim(), format!("{} Gruvbox Light", symbols.radio_on));
+    assert_eq!(rows.iter().filter(|r| r.has(CURRENT)).count(), 1);
 }
 
 #[test]
