@@ -2068,7 +2068,7 @@ impl crate::tui::App {
                     };
 
                     self.state.albums_search_term.clear();
-                    self.album_select_by_index(index);
+                    self.select_by_index(Selectable::Album, index);
                     self.close_popup();
                 }
                 PopupCommand::Download => match self.download_album(&album, false).await {
@@ -2227,13 +2227,13 @@ impl crate::tui::App {
                     if album_id != self.state.current_album.id {
                         self.unhide_album(&album_id);
                         if let Some(index) = self.albums.iter().position(|a| a.id == album_id) {
-                            self.album_select_by_index(index);
+                            self.select_by_index(Selectable::Album, index);
                             self.album_tracks(&album_id).await;
                         }
                     }
 
                     if let Some(index) = self.album_tracks.iter().position(|t| t.id == track_id) {
-                        self.album_track_select_by_index(index);
+                        self.select_by_index(Selectable::AlbumTrack, index);
                     }
 
                     self.close_popup();
@@ -2272,7 +2272,7 @@ impl crate::tui::App {
                             });
                         // DONT WORK YET
                         if let Some(index) = artist_index {
-                            self.artist_select_by_index(index);
+                            self.select_by_index(Selectable::Artist, index);
                             let artist_id = self.artists[index].id.clone();
                             self.discography(&artist_id).await;
                         }
@@ -2360,7 +2360,7 @@ impl crate::tui::App {
         action: &PopupCommand,
         menu: PopupMenu,
     ) -> Option<()> {
-        let id = self.get_id_of_selected(&self.playlists, Selectable::Playlist);
+        let id = self.selected_id(Selectable::Playlist);
         let mut selected_playlist = self.playlists.iter().find(|p| p.id == id)?.clone();
 
         match menu {
@@ -2803,7 +2803,7 @@ impl crate::tui::App {
         // open this artist if not yet open
         if artist_id != self.state.current_artist.id {
             let index = self.artists.iter().position(|a| a.id == artist_id).unwrap_or(0);
-            self.artist_select_by_index(index);
+            self.select_by_index(Selectable::Artist, index);
             self.discography(&artist_id).await;
         }
         self.state.active_tab = ActiveTab::Library;
@@ -2918,7 +2918,7 @@ impl crate::tui::App {
         match self.state.active_tab {
             ActiveTab::Library => match self.state.last_section {
                 ActiveSection::Tracks => {
-                    let id = self.get_id_of_selected(&self.tracks, Selectable::Track);
+                    let id = self.selected_id(Selectable::Track);
                     let track = self.tracks.iter().find(|t| t.id == id)?.clone();
                     if self.popup.current_menu.is_none() {
                         self.popup.current_menu = Some(PopupMenu::TrackRoot {
@@ -2935,7 +2935,7 @@ impl crate::tui::App {
                 }
                 ActiveSection::List => {
                     if self.popup.current_menu.is_none() {
-                        let artists = self.get_id_of_selected(&self.artists, Selectable::Artist);
+                        let artists = self.selected_id(Selectable::Artist);
                         let artist = self.artists.iter().find(|a| a.id == artists)?.clone();
                         self.popup.current_menu = Some(PopupMenu::ArtistRoot {
                             artist: artist.clone(),
@@ -2955,7 +2955,7 @@ impl crate::tui::App {
             ActiveTab::Albums => match self.state.last_section {
                 ActiveSection::List => {
                     if self.popup.current_menu.is_none() {
-                        let id = self.get_id_of_selected(&self.albums, Selectable::Album);
+                        let id = self.selected_id(Selectable::Album);
                         let row = self.albums.iter().find(|a| a.id == id)?.clone();
                         self.popup.current_menu = Some(if crate::album_groups::is_group_row(&id) {
                             PopupMenu::AlbumGroupRoot { row_id: row.id, name: row.name }
@@ -2966,7 +2966,7 @@ impl crate::tui::App {
                     }
                 }
                 ActiveSection::Tracks => {
-                    let id = self.get_id_of_selected(&self.album_tracks, Selectable::AlbumTrack);
+                    let id = self.selected_id(Selectable::AlbumTrack);
                     if self.popup.current_menu.is_none() {
                         let track = self.album_tracks.iter().find(|t| t.id == id)?;
                         self.popup.current_menu = Some(PopupMenu::AlbumTrackRoot {
@@ -2990,7 +2990,7 @@ impl crate::tui::App {
             ActiveTab::Playlists => match self.state.last_section {
                 ActiveSection::List => {
                     if self.popup.current_menu.is_none() {
-                        let id = self.get_id_of_selected(&self.playlists, Selectable::Playlist);
+                        let id = self.selected_id(Selectable::Playlist);
                         let playlist = self.playlists.iter().find(|p| p.id == id)?.clone();
                         self.popup.current_menu =
                             Some(PopupMenu::PlaylistRoot { playlist_name: playlist.name });
@@ -2998,8 +2998,7 @@ impl crate::tui::App {
                     }
                 }
                 ActiveSection::Tracks => {
-                    let id =
-                        self.get_id_of_selected(&self.playlist_tracks, Selectable::PlaylistTrack);
+                    let id = self.selected_id(Selectable::PlaylistTrack);
                     if self.popup.current_menu.is_none() {
                         let track = self.playlist_tracks.iter().find(|t| t.id == id)?;
                         self.popup.current_menu = Some(PopupMenu::PlaylistTracksRoot {

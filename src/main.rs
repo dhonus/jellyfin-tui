@@ -6,6 +6,7 @@ mod cover_art;
 mod database;
 mod discography;
 mod discord;
+mod downloads;
 mod help;
 mod helpers;
 mod keyboard;

@@ -172,7 +172,7 @@ impl App {
                 }
             }
             SelectPane::Album => {
-                let key = self.get_id_of_selected(&self.album_tracks, Selectable::AlbumTrack);
+                let key = self.selected_id(Selectable::AlbumTrack);
                 if key.is_empty() {
                     None
                 } else {

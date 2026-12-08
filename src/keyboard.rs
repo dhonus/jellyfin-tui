@@ -4,20 +4,8 @@ Keyboard related functions
     - Handles all key events - movement within the program, seeking, volume control, etc.
     - Also used for searching
 -------------------------- */
-use crate::{
-    client::{Album, DiscographySong},
-    database::{
-        database::{
-            t_discography_updater, t_playlist_updater, Command, DownloadCommand, RemoveCommand,
-            Status,
-        },
-        extension::DownloadStatus,
-    },
-    text,
-    tui::App,
-};
+use crate::{client::DiscographySong, text, tui::App};
 use std::borrow::Cow;
-use std::sync::Arc;
 
 use crate::database::extension::{
     get_album_tracks, get_discography, get_playlist_tracks, set_favorite_album,
@@ -26,7 +14,7 @@ use crate::database::extension::{
 use crate::discography::{self, DiscographyView};
 use crate::mpv::SeekFlag;
 use crate::select::SelectPane;
-use crate::text::{search_ranked_indices, search_ranked_refs};
+use crate::text::search_ranked_indices;
 
 use crate::text::Searchable;
 use crokey::{key, KeyCombination};
@@ -603,19 +591,11 @@ impl App {
         self.exit_select_if_left();
         if let Some(pane) = self.select.pane() {
             match action {
-                Action::Cancel => {
-                    self.exit_select_mode();
-                    return;
-                }
+                Action::Cancel => return self.exit_select_mode(),
                 // `v` keeps its meaning from entry. Esc is the exit; a second one just
                 // meant discarding the selection by accident
-                Action::ToggleSelectMode => {
-                    self.toggle_select_item();
-                    return;
-                }
-                Action::PlayPause | Action::Enter => {
-                    self.toggle_select_item();
-                    return;
+                Action::ToggleSelectMode | Action::PlayPause | Action::Enter => {
+                    return self.toggle_select_item();
                 }
                 Action::Delete => {
                     if pane == SelectPane::Playlist {
@@ -624,59 +604,20 @@ impl App {
                     return;
                 }
                 Action::MoveItemUp | Action::MoveItemDown => return,
-                Action::Popup => {
-                    self.request_popup(false).await;
-                    return;
-                }
+                Action::Popup => return self.request_popup(false).await,
+                Action::GlobalPopup => return self.request_popup(true).await,
                 // navigation keeps working while selecting
-                Action::Up => {
-                    self.select_previous();
-                    return;
-                }
-                Action::Down => {
-                    self.select_next();
-                    return;
-                }
-                Action::Jump(lines) => {
-                    self.jump(*lines);
-                    return;
-                }
-                Action::PageUp => {
-                    self.page_up();
-                    return;
-                }
-                Action::PageDown => {
-                    self.page_down();
-                    return;
-                }
-                Action::JumpFirst => {
-                    self.go_first();
-                    return;
-                }
-                Action::JumpLast => {
-                    self.go_last();
-                    return;
-                }
-                Action::JumpForward => {
-                    self.jump_forward();
-                    return;
-                }
-                Action::JumpBackward => {
-                    self.jump_backward();
-                    return;
-                }
-                Action::Quit => {
-                    self.exit().await;
-                    return;
-                }
-                Action::Help => {
-                    self.show_help();
-                    return;
-                }
-                Action::GlobalPopup => {
-                    self.request_popup(true).await;
-                    return;
-                }
+                Action::Up => return self.select_previous(),
+                Action::Down => return self.select_next(),
+                Action::Jump(lines) => return self.jump(*lines),
+                Action::PageUp => return self.page_up(),
+                Action::PageDown => return self.page_down(),
+                Action::JumpFirst => return self.go_first(),
+                Action::JumpLast => return self.go_last(),
+                Action::JumpForward => return self.jump_forward(),
+                Action::JumpBackward => return self.jump_backward(),
+                Action::Quit => return self.exit().await,
+                Action::Help => return self.show_help(),
                 // everything else (e.g. CollapseAlbum) falls
                 // through to the normal keymap below
                 _ => {}
@@ -696,9 +637,6 @@ impl App {
                     let current = self.state.current_playback_state.current_index;
                     self.toggle_favorite_queue_item(current).await;
                 }
-
-                Action::Up => {}
-                Action::Down => {}
                 _ => {}
             }
             return;
@@ -719,32 +657,14 @@ impl App {
             Action::CycleSecondaryPanes => self.cycle_section(false),
             Action::NextPane => self.step_section(true),
             Action::PreviousPane => self.step_section(false),
-            Action::WidenPane => {
+            // width only means something side by side, height only when stacked
+            Action::WidenPane | Action::ShrinkPane | Action::HeightenPane | Action::ShortenPane => {
+                let grow = matches!(action, Action::WidenPane | Action::HeightenPane);
+                let height = matches!(action, Action::HeightenPane | Action::ShortenPane);
                 let is_vertical =
                     self.layout_mode.is_vertical(self.last_term_size.0, self.vertical_threshold);
-                if !is_vertical {
-                    self.preferences.widen_current_pane(&self.state.active_section, true, false)
-                }
-            }
-            Action::ShrinkPane => {
-                let is_vertical =
-                    self.layout_mode.is_vertical(self.last_term_size.0, self.vertical_threshold);
-                if !is_vertical {
-                    self.preferences.widen_current_pane(&self.state.active_section, false, false)
-                }
-            }
-            Action::HeightenPane => {
-                let is_vertical =
-                    self.layout_mode.is_vertical(self.last_term_size.0, self.vertical_threshold);
-                if is_vertical {
-                    self.preferences.widen_current_pane(&self.state.active_section, true, true)
-                }
-            }
-            Action::ShortenPane => {
-                let is_vertical =
-                    self.layout_mode.is_vertical(self.last_term_size.0, self.vertical_threshold);
-                if is_vertical {
-                    self.preferences.widen_current_pane(&self.state.active_section, false, true)
+                if is_vertical == height {
+                    self.preferences.widen_current_pane(&self.state.active_section, grow, height)
                 }
             }
             Action::Next => self.next().await,
@@ -832,204 +752,46 @@ impl App {
     }
 
     async fn route_local_search(&mut self, action: &Action) {
+        let focused = self.focused();
         match action {
             Action::Cancel | Action::Tab(1) => {
                 self.locally_searching = false;
-                let artist_id = self.get_id_of_selected(&self.artists, Selectable::Artist);
-                let track_id = self.get_id_of_selected(&self.tracks, Selectable::Track);
-                let album_id = self.get_id_of_selected(&self.albums, Selectable::Album);
-                let album_track_id =
-                    self.get_id_of_selected(&self.album_tracks, Selectable::AlbumTrack);
-                let playlist_id = self.get_id_of_selected(&self.playlists, Selectable::Playlist);
-                let playlist_track_id =
-                    self.get_id_of_selected(&self.playlist_tracks, Selectable::PlaylistTrack);
-
-                match self.state.active_tab {
-                    ActiveTab::Library => match self.state.active_section {
-                        ActiveSection::List => {
-                            self.state.artists_search_term = String::from("");
-                            self.reposition_cursor(&artist_id, Selectable::Artist);
-                        }
-                        ActiveSection::Tracks => {
-                            self.state.tracks_search_term = String::from("");
-                            self.reposition_cursor(&track_id, Selectable::Track);
-                        }
-                        _ => {}
-                    },
-                    ActiveTab::Albums => match self.state.active_section {
-                        ActiveSection::List => {
-                            self.state.albums_search_term = String::from("");
-                            self.reposition_cursor(&album_id, Selectable::Album);
-                        }
-                        ActiveSection::Tracks => {
-                            self.state.album_tracks_search_term = String::from("");
-                            self.reposition_cursor(&album_track_id, Selectable::AlbumTrack);
-                        }
-                        _ => {}
-                    },
-                    ActiveTab::Playlists => match self.state.active_section {
-                        ActiveSection::List => {
-                            self.state.playlists_search_term = String::from("");
-                            self.reposition_cursor(&playlist_id, Selectable::Playlist);
-                        }
-                        ActiveSection::Tracks => {
-                            self.state.playlist_tracks_search_term = String::from("");
-                            self.reposition_cursor(&playlist_track_id, Selectable::PlaylistTrack);
-                        }
-                        _ => {}
-                    },
-                    _ => {}
+                if let Some(which) = focused {
+                    self.edit_search_term(which, String::clear);
                 }
             }
-            Action::Enter => match self.state.active_tab {
-                ActiveTab::Library => {
+            Action::Enter => {
+                if self.state.active_tab != ActiveTab::Search {
                     self.locally_searching = false;
-                    if self.state.active_section == ActiveSection::List {
-                        self.state.tracks_search_term = String::from("");
+                }
+                // confirming a list search opens the item, whose tracks start unfiltered
+                if self.state.active_section == ActiveSection::List {
+                    match self.state.active_tab {
+                        ActiveTab::Library => self.state.tracks_search_term.clear(),
+                        ActiveTab::Albums => self.state.album_tracks_search_term.clear(),
+                        ActiveTab::Playlists => self.state.playlist_tracks_search_term.clear(),
+                        ActiveTab::Search => {}
                     }
                 }
-                ActiveTab::Albums => {
-                    self.locally_searching = false;
-                    if self.state.active_section == ActiveSection::List {
-                        self.state.album_tracks_search_term = String::from("");
-                    }
+            }
+            Action::DeleteBack => {
+                if let Some(which) = focused {
+                    self.edit_search_term(which, |term| {
+                        term.pop();
+                    });
                 }
-                ActiveTab::Playlists => {
-                    self.locally_searching = false;
-                    if self.state.active_section == ActiveSection::List {
-                        self.state.playlist_tracks_search_term = String::from("");
-                    }
+            }
+            Action::Delete => {
+                if let Some(which) = focused {
+                    self.edit_search_term(which, String::clear);
                 }
-                _ => {}
-            },
-            Action::DeleteBack => match self.state.active_tab {
-                ActiveTab::Library => match self.state.active_section {
-                    ActiveSection::List => {
-                        let selected_id =
-                            self.get_id_of_selected(&self.artists, Selectable::Artist);
-                        self.state.artists_search_term.pop();
-                        self.reposition_cursor(&selected_id, Selectable::Artist);
-                    }
-                    ActiveSection::Tracks => {
-                        let selected_id = self.get_id_of_selected(&self.tracks, Selectable::Track);
-                        self.state.tracks_search_term.pop();
-                        self.reposition_cursor(&selected_id, Selectable::Track);
-                    }
-                    _ => {}
-                },
-                ActiveTab::Albums => match self.state.active_section {
-                    ActiveSection::List => {
-                        let selected_id = self.get_id_of_selected(&self.albums, Selectable::Album);
-                        self.state.albums_search_term.pop();
-                        self.reposition_cursor(&selected_id, Selectable::Album);
-                    }
-                    ActiveSection::Tracks => {
-                        let selected_id =
-                            self.get_id_of_selected(&self.album_tracks, Selectable::AlbumTrack);
-                        self.state.album_tracks_search_term.pop();
-                        self.reposition_cursor(&selected_id, Selectable::AlbumTrack);
-                    }
-                    _ => {}
-                },
-                ActiveTab::Playlists => match self.state.active_section {
-                    ActiveSection::List => {
-                        let selected_id =
-                            self.get_id_of_selected(&self.playlists, Selectable::Playlist);
-                        self.state.playlists_search_term.pop();
-                        self.reposition_cursor(&selected_id, Selectable::Playlist);
-                    }
-                    ActiveSection::Tracks => {
-                        let selected_id = self
-                            .get_id_of_selected(&self.playlist_tracks, Selectable::PlaylistTrack);
-                        self.state.playlist_tracks_search_term.pop();
-                        self.reposition_cursor(&selected_id, Selectable::PlaylistTrack);
-                    }
-                    _ => {}
-                },
-                _ => {}
-            },
-            Action::Delete => match self.state.active_tab {
-                ActiveTab::Library => match self.state.active_section {
-                    ActiveSection::List => {
-                        let selected_id =
-                            self.get_id_of_selected(&self.artists, Selectable::Artist);
-                        self.state.artists_search_term.clear();
-                        self.reposition_cursor(&selected_id, Selectable::Artist);
-                    }
-                    ActiveSection::Tracks => {
-                        let selected_id = self.get_id_of_selected(&self.tracks, Selectable::Track);
-                        self.state.tracks_search_term.clear();
-                        self.reposition_cursor(&selected_id, Selectable::Track);
-                    }
-                    _ => {}
-                },
-                ActiveTab::Albums => match self.state.active_section {
-                    ActiveSection::List => {
-                        let selected_id = self.get_id_of_selected(&self.albums, Selectable::Album);
-                        self.state.albums_search_term.clear();
-                        self.reposition_cursor(&selected_id, Selectable::Album);
-                    }
-                    ActiveSection::Tracks => {
-                        let selected_id =
-                            self.get_id_of_selected(&self.album_tracks, Selectable::AlbumTrack);
-                        self.state.album_tracks_search_term.clear();
-                        self.reposition_cursor(&selected_id, Selectable::AlbumTrack);
-                    }
-                    _ => {}
-                },
-                ActiveTab::Playlists => match self.state.active_section {
-                    ActiveSection::List => {
-                        let selected_id =
-                            self.get_id_of_selected(&self.playlists, Selectable::Playlist);
-                        self.state.playlists_search_term.clear();
-                        self.reposition_cursor(&selected_id, Selectable::Playlist);
-                    }
-                    ActiveSection::Tracks => {
-                        let selected_id = self
-                            .get_id_of_selected(&self.playlist_tracks, Selectable::PlaylistTrack);
-                        self.state.playlist_tracks_search_term.clear();
-                        self.reposition_cursor(&selected_id, Selectable::PlaylistTrack);
-                    }
-                    _ => {}
-                },
-                _ => {}
-            },
-            Action::Type(c) => match self.state.active_tab {
-                ActiveTab::Library => match self.state.active_section {
-                    ActiveSection::List => {
-                        self.state.artists_search_term.push(*c);
-                        self.artist_select_by_index(0);
-                    }
-                    ActiveSection::Tracks => {
-                        self.state.tracks_search_term.push(*c);
-                        self.select_track_row(0);
-                    }
-                    _ => {}
-                },
-                ActiveTab::Albums => match self.state.active_section {
-                    ActiveSection::List => {
-                        self.state.albums_search_term.push(*c);
-                        self.album_select_by_index(0);
-                    }
-                    ActiveSection::Tracks => {
-                        self.state.album_tracks_search_term.push(*c);
-                        self.album_track_select_by_index(0);
-                    }
-                    _ => {}
-                },
-                ActiveTab::Playlists => match self.state.active_section {
-                    ActiveSection::List => {
-                        self.state.playlists_search_term.push(*c);
-                        self.playlist_select_by_index(0);
-                    }
-                    ActiveSection::Tracks => {
-                        self.state.playlist_tracks_search_term.push(*c);
-                        self.playlist_track_select_by_index(0);
-                    }
-                    _ => {}
-                },
-                _ => {}
-            },
+            }
+            Action::Type(c) => {
+                if let Some(which) = focused {
+                    self.search_term_mut(which).push(*c);
+                    self.select_by_index(which, 0);
+                }
+            }
             _ => {}
         }
     }
@@ -1106,65 +868,38 @@ impl App {
                 self.global_search().await;
             }
 
-            Action::Down => match self.state.search_section {
-                SearchSection::Artists => {
-                    self.state.selected_search_artist.select_next();
-                    self.state.search_artist_scroll_state.next();
+            Action::Down | Action::Up | Action::JumpFirst | Action::JumpLast => {
+                let state = &mut self.state;
+                let (list, scroll) = match state.search_section {
+                    SearchSection::Artists => {
+                        (&mut state.selected_search_artist, &mut state.search_artist_scroll_state)
+                    }
+                    SearchSection::Albums => {
+                        (&mut state.selected_search_album, &mut state.search_album_scroll_state)
+                    }
+                    SearchSection::Tracks => {
+                        (&mut state.selected_search_track, &mut state.search_track_scroll_state)
+                    }
+                };
+                match action {
+                    Action::Down => {
+                        list.select_next();
+                        scroll.next();
+                    }
+                    Action::Up => {
+                        list.select_previous();
+                        scroll.prev();
+                    }
+                    Action::JumpFirst => {
+                        list.select_first();
+                        scroll.first();
+                    }
+                    _ => {
+                        list.select_last();
+                        scroll.last();
+                    }
                 }
-                SearchSection::Albums => {
-                    self.state.selected_search_album.select_next();
-                    self.state.search_album_scroll_state.next();
-                }
-                SearchSection::Tracks => {
-                    self.state.selected_search_track.select_next();
-                    self.state.search_track_scroll_state.next();
-                }
-            },
-
-            Action::Up => match self.state.search_section {
-                SearchSection::Artists => {
-                    self.state.selected_search_artist.select_previous();
-                    self.state.search_artist_scroll_state.prev();
-                }
-                SearchSection::Albums => {
-                    self.state.selected_search_album.select_previous();
-                    self.state.search_album_scroll_state.prev();
-                }
-                SearchSection::Tracks => {
-                    self.state.selected_search_track.select_previous();
-                    self.state.search_track_scroll_state.prev();
-                }
-            },
-
-            Action::JumpFirst => match self.state.search_section {
-                SearchSection::Artists => {
-                    self.state.selected_search_artist.select_first();
-                    self.state.search_artist_scroll_state.first();
-                }
-                SearchSection::Albums => {
-                    self.state.selected_search_album.select_first();
-                    self.state.search_album_scroll_state.first();
-                }
-                SearchSection::Tracks => {
-                    self.state.selected_search_track.select_first();
-                    self.state.search_track_scroll_state.first();
-                }
-            },
-
-            Action::JumpLast => match self.state.search_section {
-                SearchSection::Artists => {
-                    self.state.selected_search_artist.select_last();
-                    self.state.search_artist_scroll_state.last();
-                }
-                SearchSection::Albums => {
-                    self.state.selected_search_album.select_last();
-                    self.state.search_album_scroll_state.last();
-                }
-                SearchSection::Tracks => {
-                    self.state.selected_search_track.select_last();
-                    self.state.search_track_scroll_state.last();
-                }
-            },
+            }
 
             Action::PreviousPane => {
                 self.vim_search_left();
@@ -1228,23 +963,21 @@ impl App {
         }
     }
 
-    pub fn reposition_cursor(&mut self, id: &str, selectable: Selectable) {
-        // The discography owns its row lookup. The generic path below would be wrong for it even
-        // without collapsing: it finds a position in the backing Vec and hands it to a row-indexed
-        // setter, which only agree while no search term is active.
-        if matches!(selectable, Selectable::Track) {
-            let view = self.track_view();
-            // unknown id (nothing selected, or gone after a refresh) leaves the cursor put, as the
-            // generic path does — re-selecting just clamps it back into range
-            let row = view
-                .row_of_id(&self.tracks, id)
-                .unwrap_or_else(|| self.state.selected_track.selected().unwrap_or(0));
-            self.select_track_row(row);
-            return;
-        }
+    /// The list the cursor keys act on, when a list or track pane has focus.
+    pub(crate) fn focused(&self) -> Option<Selectable> {
+        Some(match (self.state.active_section, self.state.active_tab) {
+            (ActiveSection::List, ActiveTab::Library) => Selectable::Artist,
+            (ActiveSection::List, ActiveTab::Albums) => Selectable::Album,
+            (ActiveSection::List, ActiveTab::Playlists) => Selectable::Playlist,
+            (ActiveSection::Tracks, ActiveTab::Library) => Selectable::Track,
+            (ActiveSection::Tracks, ActiveTab::Albums) => Selectable::AlbumTrack,
+            (ActiveSection::Tracks, ActiveTab::Playlists) => Selectable::PlaylistTrack,
+            _ => return None,
+        })
+    }
 
-        // the `Selectable::Track` arms below are unreachable, kept only for exhaustiveness
-        let search_term = match selectable {
+    fn search_term(&self, which: Selectable) -> &String {
+        match which {
             Selectable::Artist => &self.state.artists_search_term,
             Selectable::Album => &self.state.albums_search_term,
             Selectable::AlbumTrack => &self.state.album_tracks_search_term,
@@ -1252,124 +985,23 @@ impl App {
             Selectable::Playlist => &self.state.playlists_search_term,
             Selectable::PlaylistTrack => &self.state.playlist_tracks_search_term,
             Selectable::Popup => &self.popup_search_term,
-        };
-        let ids = match selectable {
-            Selectable::Artist => {
-                self.artists.iter().map(|a| a.id.clone()).collect::<Vec<String>>()
-            }
-            Selectable::Album => self.albums.iter().map(|a| a.id.clone()).collect::<Vec<String>>(),
-            Selectable::AlbumTrack => {
-                self.album_tracks.iter().map(|t| t.id.clone()).collect::<Vec<String>>()
-            }
-            Selectable::Track => self.tracks.iter().map(|t| t.id.clone()).collect::<Vec<String>>(),
-            Selectable::Playlist => {
-                self.playlists.iter().map(|p| p.id.clone()).collect::<Vec<String>>()
-            }
-            Selectable::PlaylistTrack => {
-                self.playlist_tracks.iter().map(|t| t.id.clone()).collect::<Vec<String>>()
-            }
-            Selectable::Popup => {
-                if let Some(menu) = &self.popup.current_menu {
-                    menu.options(&self.symbols)
-                        .iter()
-                        .map(|o| String::from(o.id()))
-                        .collect::<Vec<String>>()
-                } else {
-                    vec![]
-                }
-            }
-        };
-
-        if id.is_empty() && !ids.is_empty() {
-            match selectable {
-                Selectable::Artist => self.artist_select_by_index(0),
-                Selectable::Album => self.album_select_by_index(0),
-                Selectable::AlbumTrack => self.album_track_select_by_index(0),
-                Selectable::Track => self.select_track_row(0),
-                Selectable::Playlist => self.playlist_select_by_index(0),
-                Selectable::PlaylistTrack => self.playlist_track_select_by_index(0),
-                Selectable::Popup => self.popup.selected.select_first(),
-            }
-            return;
-        }
-
-        if !search_term.is_empty() {
-            let indices: Vec<usize> = match selectable {
-                Selectable::Artist => search_ranked_indices(&self.artists, search_term, false),
-                Selectable::Album => search_ranked_indices(&self.albums, search_term, false),
-                Selectable::AlbumTrack => {
-                    search_ranked_indices(&self.album_tracks, search_term, false)
-                }
-                Selectable::Track => search_ranked_indices(&self.tracks, search_term, false),
-                Selectable::Playlist => search_ranked_indices(&self.playlists, search_term, false),
-                Selectable::PlaylistTrack => {
-                    search_ranked_indices(&self.playlist_tracks, search_term, false)
-                }
-                Selectable::Popup => self.popup.current_menu.as_ref().map_or(vec![], |menu| {
-                    search_ranked_indices(&menu.options(&self.symbols), search_term, false)
-                }),
-            };
-
-            if let Some(index) = indices.iter().position(|&i| match selectable {
-                Selectable::Artist => self.artists[i].id == id,
-                Selectable::Album => self.albums[i].id == id,
-                Selectable::AlbumTrack => self.album_tracks[i].id == id,
-                Selectable::Track => self.tracks[i].id == id,
-                Selectable::Playlist => self.playlists[i].id == id,
-                Selectable::PlaylistTrack => self.playlist_tracks[i].id == id,
-                Selectable::Popup => self
-                    .popup
-                    .current_menu
-                    .as_ref()
-                    .is_some_and(|menu| menu.options(&self.symbols)[i].id() == id),
-            }) {
-                match selectable {
-                    Selectable::Artist => self.artist_select_by_index(index),
-                    Selectable::Album => self.album_select_by_index(index),
-                    Selectable::AlbumTrack => self.album_track_select_by_index(index),
-                    Selectable::Track => self.select_track_row(index),
-                    Selectable::Playlist => self.playlist_select_by_index(index),
-                    Selectable::PlaylistTrack => self.playlist_track_select_by_index(index),
-                    Selectable::Popup => self.popup.selected.select(Some(index)),
-                }
-                return;
-            }
-        }
-        if let Some(index) = ids.iter().position(|i| i == id) {
-            match selectable {
-                Selectable::Artist => self.artist_select_by_index(index),
-                Selectable::Album => self.album_select_by_index(index),
-                Selectable::AlbumTrack => self.album_track_select_by_index(index),
-                Selectable::Track => self.select_track_row(index),
-                Selectable::Playlist => self.playlist_select_by_index(index),
-                Selectable::PlaylistTrack => self.playlist_track_select_by_index(index),
-                Selectable::Popup => self.popup.selected.select(Some(index)),
-            }
         }
     }
 
-    pub fn get_id_of_selected<T: Searchable>(&self, items: &[T], selectable: Selectable) -> String {
-        // as in `reposition_cursor`: the discography resolves its own selection, and the
-        // `Selectable::Track` arms below are unreachable
-        if matches!(selectable, Selectable::Track) {
-            let row = self.state.selected_track.selected().unwrap_or(0);
-            return self
-                .track_view()
-                .track(&self.tracks, row)
-                .map(|t| t.id.clone())
-                .unwrap_or_default();
+    fn search_term_mut(&mut self, which: Selectable) -> &mut String {
+        match which {
+            Selectable::Artist => &mut self.state.artists_search_term,
+            Selectable::Album => &mut self.state.albums_search_term,
+            Selectable::AlbumTrack => &mut self.state.album_tracks_search_term,
+            Selectable::Track => &mut self.state.tracks_search_term,
+            Selectable::Playlist => &mut self.state.playlists_search_term,
+            Selectable::PlaylistTrack => &mut self.state.playlist_tracks_search_term,
+            Selectable::Popup => &mut self.popup_search_term,
         }
+    }
 
-        let search_term = match selectable {
-            Selectable::Artist => &self.state.artists_search_term,
-            Selectable::Album => &self.state.albums_search_term,
-            Selectable::AlbumTrack => &self.state.album_tracks_search_term,
-            Selectable::Track => &self.state.tracks_search_term,
-            Selectable::Playlist => &self.state.playlists_search_term,
-            Selectable::PlaylistTrack => &self.state.playlist_tracks_search_term,
-            Selectable::Popup => &self.popup_search_term,
-        };
-        let selected = match selectable {
+    fn selected_row(&self, which: Selectable) -> Option<usize> {
+        match which {
             Selectable::Artist => self.state.selected_artist.selected(),
             Selectable::Album => self.state.selected_album.selected(),
             Selectable::AlbumTrack => self.state.selected_album_track.selected(),
@@ -1377,84 +1009,135 @@ impl App {
             Selectable::Playlist => self.state.selected_playlist.selected(),
             Selectable::PlaylistTrack => self.state.selected_playlist_track.selected(),
             Selectable::Popup => self.popup.selected.selected(),
+        }
+    }
+
+    /// The tracks behind one of the three track panes.
+    pub(crate) fn track_list(&self, which: Selectable) -> Option<&Vec<DiscographySong>> {
+        match which {
+            Selectable::Track => Some(&self.tracks),
+            Selectable::AlbumTrack => Some(&self.album_tracks),
+            Selectable::PlaylistTrack => Some(&self.playlist_tracks),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn track_list_mut(
+        &mut self,
+        which: Selectable,
+    ) -> Option<&mut Vec<DiscographySong>> {
+        match which {
+            Selectable::Track => Some(&mut self.tracks),
+            Selectable::AlbumTrack => Some(&mut self.album_tracks),
+            Selectable::PlaylistTrack => Some(&mut self.playlist_tracks),
+            _ => None,
+        }
+    }
+
+    /// Change a pane's search term, keeping the cursor on the item it was on.
+    fn edit_search_term(&mut self, which: Selectable, edit: impl FnOnce(&mut String)) {
+        let id = self.selected_id(which);
+        edit(self.search_term_mut(which));
+        self.reposition_cursor(&id, which);
+    }
+
+    /// Put `selectable`'s cursor on the item with `id`.
+    pub fn reposition_cursor(&mut self, id: &str, selectable: Selectable) {
+        let term = self.search_term(selectable);
+        let row = match selectable {
+            // The discography owns its row lookup: its rows are a view over the model, not the
+            // backing Vec. An unknown id (nothing selected, or gone after a refresh) leaves the
+            // cursor put, and re-selecting clamps it back into range
+            Selectable::Track => Some(
+                self.track_view()
+                    .row_of_id(&self.tracks, id)
+                    .unwrap_or_else(|| self.state.selected_track.selected().unwrap_or(0)),
+            ),
+            Selectable::Artist => row_of_id(&self.artists, term, id),
+            Selectable::Album => row_of_id(&self.albums, term, id),
+            Selectable::AlbumTrack => row_of_id(&self.album_tracks, term, id),
+            Selectable::Playlist => row_of_id(&self.playlists, term, id),
+            Selectable::PlaylistTrack => row_of_id(&self.playlist_tracks, term, id),
+            Selectable::Popup => self
+                .popup
+                .current_menu
+                .as_ref()
+                .and_then(|menu| row_of_id(&menu.options(&self.symbols), term, id)),
         };
-        let selected = selected.unwrap_or(0);
-        if !search_term.is_empty() {
-            let indices = search_ranked_indices(items, search_term, false);
-            if indices.is_empty() || indices.len() <= selected {
-                return String::new();
+        if let Some(row) = row {
+            self.select_by_index(selectable, row);
+        }
+    }
+
+    /// Id of the item under `which`'s cursor, empty if there is none.
+    pub fn selected_id(&self, which: Selectable) -> String {
+        match which {
+            Selectable::Artist => self.get_id_of_selected(&self.artists, which),
+            Selectable::Album => self.get_id_of_selected(&self.albums, which),
+            Selectable::AlbumTrack => self.get_id_of_selected(&self.album_tracks, which),
+            Selectable::Playlist => self.get_id_of_selected(&self.playlists, which),
+            Selectable::PlaylistTrack => self.get_id_of_selected(&self.playlist_tracks, which),
+            // the discography resolves its own selection, as in `reposition_cursor`
+            Selectable::Track => {
+                let row = self.state.selected_track.selected().unwrap_or(0);
+                self.track_view().track(&self.tracks, row).map(|t| t.id.clone()).unwrap_or_default()
             }
-            return items[indices[selected]].id().to_string();
+            Selectable::Popup => {
+                self.popup.current_menu.as_ref().map_or_else(String::new, |menu| {
+                    self.get_id_of_selected(&menu.options(&self.symbols), which)
+                })
+            }
         }
-        if items.is_empty() || items.len() <= selected {
-            return String::from("");
-        }
-        String::from(items[selected].id())
     }
 
-    pub fn artist_select_by_index(&mut self, index: usize) {
-        let indices = search_ranked_indices(&self.artists, &self.state.artists_search_term, true);
-        if indices.is_empty() {
-            return;
+    /// `selected_id` over a list the caller holds. Only the popup needs this, for its options.
+    pub fn get_id_of_selected<T: Searchable>(&self, items: &[T], selectable: Selectable) -> String {
+        if matches!(selectable, Selectable::Track) {
+            return self.selected_id(selectable);
         }
-
-        let index = index.min(indices.len() - 1);
-        self.state.selected_artist.select(Some(index));
-        self.state.artists_scroll_state =
-            self.state.artists_scroll_state.content_length(indices.len()).position(index);
+        let selected = self.selected_row(selectable).unwrap_or(0);
+        search_ranked_indices(items, self.search_term(selectable), true)
+            .get(selected)
+            .map(|&i| items[i].id().to_string())
+            .unwrap_or_default()
     }
 
-    pub fn album_select_by_index(&mut self, index: usize) {
-        let indices = search_ranked_indices(&self.albums, &self.state.albums_search_term, true);
-        if indices.is_empty() {
+    /// Move `which`'s cursor to row `index` of what its search term leaves, clamped.
+    pub fn select_by_index(&mut self, which: Selectable, index: usize) {
+        let term = self.search_term(which);
+        let len = match which {
+            Selectable::Track => return self.select_track_row(index),
+            Selectable::Popup => return self.popup.selected.select(Some(index)),
+            Selectable::Artist => search_ranked_indices(&self.artists, term, true).len(),
+            Selectable::Album => search_ranked_indices(&self.albums, term, true).len(),
+            Selectable::AlbumTrack => search_ranked_indices(&self.album_tracks, term, true).len(),
+            Selectable::Playlist => search_ranked_indices(&self.playlists, term, true).len(),
+            Selectable::PlaylistTrack => {
+                search_ranked_indices(&self.playlist_tracks, term, true).len()
+            }
+        };
+        if len == 0 {
             return;
         }
-        let index = index.min(indices.len() - 1);
-        self.state.selected_album.select(Some(index));
-        self.state.albums_scroll_state =
-            self.state.albums_scroll_state.content_length(indices.len()).position(index);
-    }
+        let index = index.min(len - 1);
 
-    pub fn album_track_select_by_index(&mut self, index: usize) {
-        let indices =
-            search_ranked_indices(&self.album_tracks, &self.state.album_tracks_search_term, true);
-        if indices.is_empty() {
-            return;
-        }
-
-        let index = index.min(indices.len() - 1);
-        self.state.selected_album_track.select(Some(index));
-        self.state.album_tracks_scroll_state =
-            self.state.album_tracks_scroll_state.content_length(indices.len()).position(index);
-    }
-
-    pub fn playlist_track_select_by_index(&mut self, index: usize) {
-        let indices = search_ranked_indices(
-            &self.playlist_tracks,
-            &self.state.playlist_tracks_search_term,
-            true,
-        );
-        if indices.is_empty() {
-            return;
-        }
-
-        let index = index.min(indices.len() - 1);
-        self.state.selected_playlist_track.select(Some(index));
-        self.state.playlist_tracks_scroll_state =
-            self.state.playlist_tracks_scroll_state.content_length(indices.len()).position(index);
-    }
-
-    pub fn playlist_select_by_index(&mut self, index: usize) {
-        let indices =
-            search_ranked_indices(&self.playlists, &self.state.playlists_search_term, true);
-        if indices.is_empty() {
-            return;
-        }
-
-        let index = index.min(indices.len() - 1);
-        self.state.selected_playlist.select(Some(index));
-        self.state.playlists_scroll_state =
-            self.state.playlists_scroll_state.content_length(indices.len()).position(index);
+        let state = &mut self.state;
+        let (cursor, scroll) = match which {
+            Selectable::Artist => (&mut state.selected_artist, &mut state.artists_scroll_state),
+            Selectable::Album => (&mut state.selected_album, &mut state.albums_scroll_state),
+            Selectable::AlbumTrack => {
+                (&mut state.selected_album_track, &mut state.album_tracks_scroll_state)
+            }
+            Selectable::Playlist => {
+                (&mut state.selected_playlist, &mut state.playlists_scroll_state)
+            }
+            Selectable::PlaylistTrack => {
+                (&mut state.selected_playlist_track, &mut state.playlist_tracks_scroll_state)
+            }
+            Selectable::Track | Selectable::Popup => return,
+        };
+        cursor.select(Some(index));
+        *scroll = scroll.content_length(len).position(index);
     }
 
     fn cycle_section(&mut self, forwards: bool) {
@@ -1577,42 +1260,11 @@ impl App {
 
     fn select_previous(&mut self) {
         match self.state.active_section {
-            ActiveSection::List => match self.state.active_tab {
-                ActiveTab::Library => {
-                    let prev = move_up(self.state.selected_artist.selected());
-                    self.artist_select_by_index(prev);
-                }
-                ActiveTab::Albums => {
-                    let prev = move_up(self.state.selected_album.selected());
-                    self.album_select_by_index(prev);
-                }
-                ActiveTab::Playlists => {
-                    let prev = move_up(self.state.selected_playlist.selected());
-                    self.playlist_select_by_index(prev);
-                }
-                ActiveTab::Search => {}
-            },
-            ActiveSection::Tracks => match self.state.active_tab {
-                ActiveTab::Library => {
-                    let prev = move_up(self.state.selected_track.selected());
-                    self.select_track_row(prev);
-                }
-                ActiveTab::Albums => {
-                    let prev = move_up(self.state.selected_album_track.selected());
-                    self.album_track_select_by_index(prev);
-                }
-                ActiveTab::Playlists => {
-                    let prev = move_up(self.state.selected_playlist_track.selected());
-                    self.playlist_track_select_by_index(prev);
-                }
-                _ => {}
-            },
+            ActiveSection::List | ActiveSection::Tracks => self.move_cursor(-1),
             ActiveSection::Queue => {
                 self.state.selected_queue_item_manual_override = true;
                 let selected = self.state.selected_queue_item.selected().unwrap_or(0);
-                self.state
-                    .selected_queue_item
-                    .select(Some(std::cmp::max(selected as i32 - 1, 0) as usize));
+                self.state.selected_queue_item.select(Some(selected.saturating_sub(1)));
             }
             ActiveSection::Lyrics => {
                 self.state.selected_lyric_manual_override = true;
@@ -1626,119 +1278,19 @@ impl App {
 
     fn select_next(&mut self) {
         match self.state.active_section {
-            ActiveSection::List => match self.state.active_tab {
-                ActiveTab::Library => {
-                    let len = if !self.state.artists_search_term.is_empty() {
-                        search_ranked_indices(&self.artists, &self.state.artists_search_term, false)
-                            .len()
-                    } else {
-                        self.artists.len()
-                    };
-
-                    if len == 0 {
-                        return;
-                    }
-
-                    let next = move_down(self.state.selected_artist.selected(), len);
-                    self.artist_select_by_index(next);
-                }
-                ActiveTab::Albums => {
-                    let len = if !self.state.albums_search_term.is_empty() {
-                        search_ranked_indices(&self.albums, &self.state.albums_search_term, false)
-                            .len()
-                    } else {
-                        self.albums.len()
-                    };
-
-                    if len == 0 {
-                        return;
-                    }
-
-                    let next = move_down(self.state.selected_album.selected(), len);
-                    self.album_select_by_index(next);
-                }
-                ActiveTab::Playlists => {
-                    let len = if !self.state.playlists_search_term.is_empty() {
-                        search_ranked_indices(
-                            &self.playlists,
-                            &self.state.playlists_search_term,
-                            false,
-                        )
-                        .len()
-                    } else {
-                        self.playlists.len()
-                    };
-
-                    if len == 0 {
-                        return;
-                    }
-
-                    let next = move_down(self.state.selected_playlist.selected(), len);
-                    self.playlist_select_by_index(next);
-                }
-                ActiveTab::Search => {}
-            },
-            ActiveSection::Tracks => {
-                if self.state.active_tab == ActiveTab::Library {
-                    let len = self.track_view().len();
-                    if len == 0 {
-                        return;
-                    }
-
-                    let next = move_down(self.state.selected_track.selected(), len);
-                    self.select_track_row(next);
-                    return;
-                }
-                if self.state.active_tab == ActiveTab::Albums {
-                    let len = search_ranked_indices(
-                        &self.album_tracks,
-                        &self.state.album_tracks_search_term,
-                        true,
-                    )
-                    .len();
-
-                    if len == 0 {
-                        return;
-                    }
-
-                    let next = move_down(self.state.selected_album_track.selected(), len);
-                    self.album_track_select_by_index(next);
-                    return;
-                }
-                if self.state.active_tab == ActiveTab::Playlists {
-                    let len = search_ranked_indices(
-                        &self.playlist_tracks,
-                        &self.state.playlist_tracks_search_term,
-                        true,
-                    )
-                    .len();
-
-                    if len == 0 {
-                        return;
-                    }
-
-                    let next = move_down(self.state.selected_playlist_track.selected(), len);
-                    self.playlist_track_select_by_index(next);
-                }
-            }
+            ActiveSection::List | ActiveSection::Tracks => self.move_cursor(1),
             ActiveSection::Queue => {
                 self.state.selected_queue_item_manual_override = true;
                 if self.state.queue.is_empty() {
                     return;
                 }
                 let selected = self.state.selected_queue_item.selected().unwrap_or(0);
-                if selected == self.state.queue.len() - 1 {
-                    self.state.selected_queue_item.select(Some(selected));
-                    return;
-                }
-                self.state.selected_queue_item.select(Some(selected + 1));
+                let last = self.state.queue.len() - 1;
+                self.state.selected_queue_item.select(Some((selected + 1).min(last)));
             }
             ActiveSection::Lyrics => {
                 self.state.selected_lyric_manual_override = true;
-                if let Some((_, lyrics_vec, _)) = &self.lyrics {
-                    if lyrics_vec.is_empty() {
-                        return;
-                    }
+                if self.lyrics.as_ref().is_some_and(|(_, lyrics, _)| !lyrics.is_empty()) {
                     self.state.selected_lyric.select_next();
                 }
             }
@@ -1792,62 +1344,22 @@ impl App {
         .max(1)
     }
 
-    /// Move the cursor of the focused list by `delta` rows. Goes through the `*_select_by_index`
-    /// helpers, which clamp to the rows the search filter leaves.
+    /// Move the cursor of the focused list by `delta` rows.
     fn move_cursor(&mut self, delta: isize) {
-        let target = |state: &ratatui::widgets::TableState| {
-            state.selected().unwrap_or(0).saturating_add_signed(delta)
-        };
-        match (self.state.active_section, self.state.active_tab) {
-            (ActiveSection::List, ActiveTab::Library) => {
-                self.artist_select_by_index(target(&self.state.selected_artist));
-            }
-            (ActiveSection::List, ActiveTab::Albums) => {
-                self.album_select_by_index(target(&self.state.selected_album));
-            }
-            (ActiveSection::List, ActiveTab::Playlists) => {
-                self.playlist_select_by_index(target(&self.state.selected_playlist));
-            }
-            (ActiveSection::Tracks, ActiveTab::Library) => {
-                self.select_track_row(target(&self.state.selected_track));
-            }
-            (ActiveSection::Tracks, ActiveTab::Albums) => {
-                self.album_track_select_by_index(target(&self.state.selected_album_track));
-            }
-            (ActiveSection::Tracks, ActiveTab::Playlists) => {
-                self.playlist_track_select_by_index(target(&self.state.selected_playlist_track));
-            }
-            _ => {}
+        if let Some(which) = self.focused() {
+            let row = self.selected_row(which).map_or(0, |row| row.saturating_add_signed(delta));
+            self.select_by_index(which, row);
         }
         self.dirty = true;
     }
 
     fn go_first(&mut self) {
         match self.state.active_section {
-            ActiveSection::List => match self.state.active_tab {
-                ActiveTab::Library => {
-                    self.artist_select_by_index(0);
+            ActiveSection::List | ActiveSection::Tracks => {
+                if let Some(which) = self.focused() {
+                    self.select_by_index(which, 0);
                 }
-                ActiveTab::Albums => {
-                    self.album_select_by_index(0);
-                }
-                ActiveTab::Playlists => {
-                    self.playlist_select_by_index(0);
-                }
-                _ => {}
-            },
-            ActiveSection::Tracks => match self.state.active_tab {
-                ActiveTab::Library if !self.tracks.is_empty() => {
-                    self.select_track_row(0);
-                }
-                ActiveTab::Albums if !self.album_tracks.is_empty() => {
-                    self.album_track_select_by_index(0);
-                }
-                ActiveTab::Playlists if !self.playlist_tracks.is_empty() => {
-                    self.playlist_track_select_by_index(0);
-                }
-                _ => {}
-            },
+            }
             ActiveSection::Queue => {
                 self.state.selected_queue_item_manual_override = true;
                 self.state.selected_queue_item.select_first();
@@ -1864,33 +1376,11 @@ impl App {
 
     fn go_last(&mut self) {
         match self.state.active_section {
-            ActiveSection::List => match self.state.active_tab {
-                ActiveTab::Library if !self.artists.is_empty() => {
-                    self.artist_select_by_index(self.artists.len() - 1);
+            ActiveSection::List | ActiveSection::Tracks => {
+                if let Some(which) = self.focused() {
+                    self.select_by_index(which, usize::MAX);
                 }
-                ActiveTab::Albums if !self.albums.is_empty() => {
-                    self.album_select_by_index(self.albums.len() - 1);
-                }
-                ActiveTab::Playlists if !self.playlists.is_empty() => {
-                    self.playlist_select_by_index(self.playlists.len() - 1);
-                }
-                _ => {}
-            },
-            ActiveSection::Tracks => match self.state.active_tab {
-                ActiveTab::Library => {
-                    let len = self.track_view().len();
-                    if len > 0 {
-                        self.select_track_row(len - 1);
-                    }
-                }
-                ActiveTab::Albums if !self.album_tracks.is_empty() => {
-                    self.album_track_select_by_index(self.album_tracks.len() - 1);
-                }
-                ActiveTab::Playlists if !self.playlist_tracks.is_empty() => {
-                    self.playlist_track_select_by_index(self.playlist_tracks.len() - 1);
-                }
-                _ => {}
-            },
+            }
             ActiveSection::Queue => {
                 if !self.state.queue.is_empty() {
                     self.state.selected_queue_item_manual_override = true;
@@ -1899,10 +1389,8 @@ impl App {
             }
             ActiveSection::Lyrics => {
                 self.state.selected_lyric_manual_override = true;
-                if let Some((_, lyrics_vec, _)) = &self.lyrics {
-                    if !lyrics_vec.is_empty() {
-                        self.state.selected_lyric.select_last();
-                    }
+                if self.lyrics.as_ref().is_some_and(|(_, lyrics, _)| !lyrics.is_empty()) {
+                    self.state.selected_lyric.select_last();
                 }
             }
             ActiveSection::Popup => {
@@ -1912,268 +1400,91 @@ impl App {
     }
 
     fn jump_forward(&mut self) {
-        match self.state.active_tab {
-            ActiveTab::Library => {
-                match self.state.active_section {
-                    ActiveSection::List => {
-                        if self.artists.is_empty() {
-                            return;
-                        }
+        match self.focused() {
+            // start of the next album: its first track, or the header if collapsed
+            Some(Selectable::Track) => {
+                let Some(row) = self.state.selected_track.selected() else {
+                    return;
+                };
+                let view = self.track_view();
+                let next_header = view
+                    .rows()
+                    .iter()
+                    .enumerate()
+                    .skip(row + 1)
+                    .find(|(_, &m)| self.tracks[m].is_album_header())
+                    .map(|(r, _)| r);
 
-                        let indices = if !self.state.artists_search_term.is_empty() {
-                            search_ranked_indices(
-                                &self.artists,
-                                &self.state.artists_search_term,
-                                false,
-                            )
-                        } else {
-                            (0..self.artists.len()).collect()
-                        };
-
-                        if indices.is_empty() {
-                            return;
-                        }
-
-                        let selected = self.state.selected_artist.selected().unwrap_or(0);
-                        let current_idx = indices[selected];
-                        let current = text::initial(&self.artists[current_idx].name);
-
-                        if let Some((next_pos, _)) = indices
-                            .iter()
-                            .enumerate()
-                            .skip(selected + 1)
-                            .find(|(_, &i)| text::initial(&self.artists[i].name) != current)
-                        {
-                            self.artist_select_by_index(next_pos);
-                        }
-                    }
-                    // start of the next album: its first track, or the header if collapsed
-                    ActiveSection::Tracks => {
-                        let Some(row) = self.state.selected_track.selected() else {
-                            return;
-                        };
-                        let view = self.track_view();
-                        let next_header = view
-                            .rows()
-                            .iter()
-                            .enumerate()
-                            .skip(row + 1)
-                            .find(|(_, &m)| self.tracks[m].is_album_header())
-                            .map(|(r, _)| r);
-
-                        if let Some(header_row) = next_header {
-                            self.select_track_row(album_start_row(&view, &self.tracks, header_row));
-                        }
-                    }
-                    _ => {}
+                if let Some(header_row) = next_header {
+                    self.select_track_row(album_start_row(&view, &self.tracks, header_row));
                 }
             }
-            ActiveTab::Albums => {
-                if matches!(self.state.active_section, ActiveSection::List) {
-                    if self.albums.is_empty() {
-                        return;
-                    }
-
-                    let indices = if !self.state.albums_search_term.is_empty() {
-                        search_ranked_indices(&self.albums, &self.state.albums_search_term, false)
-                    } else {
-                        (0..self.albums.len()).collect()
-                    };
-
-                    if indices.is_empty() {
-                        return;
-                    }
-
-                    let selected = self.state.selected_album.selected().unwrap_or(0);
-                    let current_idx = indices[selected];
-                    let current = text::initial(&self.albums[current_idx].name);
-
-                    if let Some((next_pos, _)) = indices
-                        .iter()
-                        .enumerate()
-                        .skip(selected + 1)
-                        .find(|(_, &i)| text::initial(&self.albums[i].name) != current)
-                    {
-                        self.album_select_by_index(next_pos);
-                    }
-                }
-            }
-            ActiveTab::Playlists => {
-                if matches!(self.state.active_section, ActiveSection::List) {
-                    if self.playlists.is_empty() {
-                        return;
-                    }
-
-                    let indices = if !self.state.playlists_search_term.is_empty() {
-                        search_ranked_indices(
-                            &self.playlists,
-                            &self.state.playlists_search_term,
-                            false,
-                        )
-                    } else {
-                        (0..self.playlists.len()).collect()
-                    };
-
-                    if indices.is_empty() {
-                        return;
-                    }
-
-                    let selected = self.state.selected_playlist.selected().unwrap_or(0);
-                    let current_idx = indices[selected];
-                    let current = text::fold(&self.playlists[current_idx].name).chars().next();
-
-                    if let Some((next_pos, _)) =
-                        indices.iter().enumerate().skip(selected + 1).find(|(_, &i)| {
-                            text::fold(&self.playlists[i].name).chars().next() != current
-                        })
-                    {
-                        self.playlist_select_by_index(next_pos);
-                    }
-                }
-            }
-            _ => {}
+            Some(which) => self.jump_letter(which, true),
+            None => {}
         }
     }
 
     fn jump_backward(&mut self) {
-        match self.state.active_tab {
-            ActiveTab::Library => {
-                match self.state.active_section {
-                    // first artist with previous letter
-                    ActiveSection::List => {
-                        if self.artists.is_empty() {
-                            return;
-                        }
-                        let indices = if !self.state.artists_search_term.is_empty() {
-                            search_ranked_indices(
-                                &self.artists,
-                                &self.state.artists_search_term,
-                                false,
-                            )
-                        } else {
-                            (0..self.artists.len()).collect()
-                        };
+        match self.focused() {
+            // go to the start of the current album; if already there, the previous one
+            Some(Selectable::Track) => {
+                let Some(row) = self.state.selected_track.selected() else {
+                    return;
+                };
+                let view = self.track_view();
+                let Some((header_row, _)) = view.header_at_or_above(&self.tracks, row) else {
+                    return;
+                };
 
-                        if indices.is_empty() {
-                            return;
-                        }
-
-                        let selected = self.state.selected_artist.selected().unwrap_or(0);
-                        let current_idx = indices[selected];
-                        let current = text::initial(&self.artists[current_idx].name);
-
-                        if let Some((prev_pos, _)) = indices
-                            .iter()
-                            .enumerate()
-                            .take(selected)
-                            .rev()
-                            .find(|(_, &i)| text::initial(&self.artists[i].name) != current)
-                        {
-                            self.artist_select_by_index(prev_pos);
-                        }
-                    }
-                    // go to the start of the current album; if already there, the previous one
-                    ActiveSection::Tracks => {
-                        let Some(row) = self.state.selected_track.selected() else {
-                            return;
-                        };
-                        let view = self.track_view();
-                        let Some((header_row, _)) = view.header_at_or_above(&self.tracks, row)
-                        else {
-                            return;
-                        };
-
-                        let start = album_start_row(&view, &self.tracks, header_row);
-                        let target_header = if row != start && row != header_row {
-                            // mid-album: fall back to the start of this album
-                            Some(header_row)
-                        } else {
-                            view.rows()
-                                .iter()
-                                .enumerate()
-                                .take(header_row)
-                                .rev()
-                                .find(|(_, &m)| self.tracks[m].is_album_header())
-                                .map(|(r, _)| r)
-                        };
-
-                        if let Some(header_row) = target_header {
-                            self.select_track_row(album_start_row(&view, &self.tracks, header_row));
-                            // keep the album header on screen above the cursor
-                            if header_row < self.state.selected_track.offset() {
-                                self.state.selected_track =
-                                    self.state.selected_track.with_offset(header_row);
-                            }
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            ActiveTab::Albums => {
-                if matches!(self.state.active_section, ActiveSection::List) {
-                    if self.albums.is_empty() {
-                        return;
-                    }
-
-                    let indices = if !self.state.albums_search_term.is_empty() {
-                        search_ranked_indices(&self.albums, &self.state.albums_search_term, false)
-                    } else {
-                        (0..self.albums.len()).collect()
-                    };
-
-                    if indices.is_empty() {
-                        return;
-                    }
-
-                    let selected = self.state.selected_album.selected().unwrap_or(0);
-                    let current_idx = indices[selected];
-                    let current = text::initial(&self.albums[current_idx].name);
-
-                    if let Some((prev_pos, _)) = indices
+                let start = album_start_row(&view, &self.tracks, header_row);
+                let target_header = if row != start && row != header_row {
+                    // mid-album: fall back to the start of this album
+                    Some(header_row)
+                } else {
+                    view.rows()
                         .iter()
                         .enumerate()
-                        .take(selected)
+                        .take(header_row)
                         .rev()
-                        .find(|(_, &i)| text::initial(&self.albums[i].name) != current)
-                    {
-                        self.album_select_by_index(prev_pos);
+                        .find(|(_, &m)| self.tracks[m].is_album_header())
+                        .map(|(r, _)| r)
+                };
+
+                if let Some(header_row) = target_header {
+                    self.select_track_row(album_start_row(&view, &self.tracks, header_row));
+                    // keep the album header on screen above the cursor
+                    if header_row < self.state.selected_track.offset() {
+                        self.state.selected_track =
+                            self.state.selected_track.with_offset(header_row);
                     }
                 }
             }
-            ActiveTab::Playlists => {
-                if matches!(self.state.active_section, ActiveSection::List) {
-                    if self.playlists.is_empty() {
-                        return;
-                    }
+            Some(which) => self.jump_letter(which, false),
+            None => {}
+        }
+    }
 
-                    let indices = if !self.state.playlists_search_term.is_empty() {
-                        search_ranked_indices(
-                            &self.playlists,
-                            &self.state.playlists_search_term,
-                            false,
-                        )
-                    } else {
-                        (0..self.playlists.len()).collect()
-                    };
-
-                    if indices.is_empty() {
-                        return;
-                    }
-
-                    let selected = self.state.selected_playlist.selected().unwrap_or(0);
-                    let current_idx = indices[selected];
-                    let current = text::fold(&self.playlists[current_idx].name).chars().next();
-
-                    if let Some((prev_pos, _)) =
-                        indices.iter().enumerate().take(selected).rev().find(|(_, &i)| {
-                            text::fold(&self.playlists[i].name).chars().next() != current
-                        })
-                    {
-                        self.playlist_select_by_index(prev_pos);
-                    }
-                }
+    /// To the nearest row filed under another letter. Only the left-hand lists go by name.
+    fn jump_letter(&mut self, which: Selectable, forward: bool) {
+        let selected = self.selected_row(which).unwrap_or(0);
+        let term = self.search_term(which);
+        let row = match which {
+            Selectable::Artist => {
+                other_letter_row(&self.artists, term, selected, forward, text::initial)
             }
-            _ => {}
+            Selectable::Album => {
+                other_letter_row(&self.albums, term, selected, forward, text::initial)
+            }
+            // playlists aren't filed without their leading article
+            Selectable::Playlist => {
+                other_letter_row(&self.playlists, term, selected, forward, |name| {
+                    text::fold(name).chars().next()
+                })
+            }
+            _ => None,
+        };
+        if let Some(row) = row {
+            self.select_by_index(which, row);
         }
     }
 
@@ -2207,93 +1518,51 @@ impl App {
 
     /// Album / playlist tabs. Resolves to a position in the full list before enqueueing, so a
     /// filtered view still plays through the whole thing rather than just the matches.
-    async fn play_selected_flat_row(&mut self, tab: ActiveTab) {
-        let (pos, len) = match tab {
-            ActiveTab::Albums => {
-                let id = self.get_id_of_selected(&self.album_tracks, Selectable::AlbumTrack);
-                let row = self.state.selected_album_track.selected().unwrap_or(0);
-                let pos = self.album_tracks.iter().position(|t| t.id == id).unwrap_or(row);
-                (pos, self.album_tracks.len())
-            }
-            ActiveTab::Playlists => {
-                let id = self.get_id_of_selected(&self.playlist_tracks, Selectable::PlaylistTrack);
-                let row = self.state.selected_playlist_track.selected().unwrap_or(0);
-                let pos = self.playlist_tracks.iter().position(|t| t.id == id).unwrap_or(row);
-                (pos, self.playlist_tracks.len())
-            }
-            _ => return,
+    async fn play_selected_flat_row(&mut self, which: Selectable) {
+        let Some(list) = self.track_list(which).cloned() else {
+            return;
         };
+        let id = self.selected_id(which);
+        let row = self.selected_row(which).unwrap_or(0);
+        let pos = list.iter().position(|t| t.id == id).unwrap_or(row);
 
-        let list = match tab {
-            ActiveTab::Albums => {
-                self.state.album_tracks_search_term.clear();
-                self.state.selected_album_track.select(Some(pos));
-                self.state.album_tracks_scroll_state =
-                    self.state.album_tracks_scroll_state.content_length(len).position(pos);
-                self.album_tracks.clone()
-            }
-            ActiveTab::Playlists => {
-                self.state.playlist_tracks_search_term.clear();
-                self.state.selected_playlist_track.select(Some(pos));
-                self.state.playlist_tracks_scroll_state =
-                    self.state.playlist_tracks_scroll_state.content_length(len).position(pos);
-                self.playlist_tracks.clone()
-            }
-            _ => return,
-        };
-
+        self.search_term_mut(which).clear();
+        self.select_by_index(which, pos);
         self.initiate_main_queue(&list, pos).await;
     }
 
     async fn execute_primary_action(&mut self) {
         match self.state.active_section {
-            ActiveSection::List => {
-                if self.state.active_tab == ActiveTab::Library {
+            ActiveSection::List => match self.state.active_tab {
+                ActiveTab::Library => {
                     self.state.tracks_search_term.clear();
                     self.state.selected_track.select(Some(0));
 
-                    let artists =
-                        search_ranked_refs(&self.artists, &self.state.artists_search_term, true);
-
-                    let selected = self.state.selected_artist.selected().unwrap_or(0);
-                    let artist_id = artists.get(selected).map(|a| a.id.clone());
-
-                    if let Some(id) = artist_id {
+                    let id = self.selected_id(Selectable::Artist);
+                    if !id.is_empty() {
                         self.discography(&id).await;
                         self.state.artists_search_term.clear();
                         self.reposition_cursor(&id, Selectable::Artist);
                     }
                 }
-
-                if self.state.active_tab == ActiveTab::Albums {
+                ActiveTab::Albums => {
                     self.state.album_tracks_search_term.clear();
                     self.state.selected_album_track.select(Some(0));
-                    let albums =
-                        search_ranked_refs(&self.albums, &self.state.albums_search_term, true);
 
-                    let selected = self.state.selected_album.selected().unwrap_or(0);
-                    let album_id = albums.get(selected).map(|a| a.id.clone());
-
-                    if let Some(id) = album_id {
-                        if self.open_album_group(&id) {
-                            return;
-                        }
+                    let id = self.selected_id(Selectable::Album);
+                    if !id.is_empty() && !self.open_album_group(&id) {
                         self.album_tracks(&id).await;
                         self.state.albums_search_term.clear();
                         self.reposition_cursor(&id, Selectable::Album);
                     }
                 }
-
-                if self.state.active_tab == ActiveTab::Playlists {
-                    self.open_playlist(Some(200)).await;
-                }
-            }
-            ActiveSection::Tracks => match self.state.active_tab {
-                ActiveTab::Library => self.play_selected_discography_row().await,
-                tab @ (ActiveTab::Albums | ActiveTab::Playlists) => {
-                    self.play_selected_flat_row(tab).await
-                }
-                _ => {}
+                ActiveTab::Playlists => self.open_playlist(Some(200)).await,
+                ActiveTab::Search => {}
+            },
+            ActiveSection::Tracks => match self.focused() {
+                Some(Selectable::Track) => self.play_selected_discography_row().await,
+                Some(which) => self.play_selected_flat_row(which).await,
+                None => {}
             },
             ActiveSection::Queue => {
                 self.relocate_queue_and_play().await;
@@ -2318,152 +1587,89 @@ impl App {
         }
     }
 
+    /// Everything under the cursor's item (or the whole open track list), from the db if it is
+    /// there and the server otherwise.
     async fn execute_play_all(&mut self) {
-        let tracks: Vec<DiscographySong> = match self.state.active_section {
-            ActiveSection::List => match self.state.active_tab {
-                ActiveTab::Library => {
-                    let artists =
-                        search_ranked_refs(&self.artists, &self.state.artists_search_term, true);
-                    let selected = self.state.selected_artist.selected().unwrap_or(0);
-                    let Some(id) = artists.get(selected).map(|a| a.id.clone()) else {
-                        return;
-                    };
-                    let raw = match get_discography(&self.db.pool, &id, self.client.as_ref()).await
-                    {
-                        Ok(t) if !t.is_empty() => t,
-                        _ => {
-                            if let Some(client) = self.client.as_ref() {
-                                match client.discography(&id).await {
-                                    Ok(t) => t,
-                                    Err(_) => return,
-                                }
-                            } else {
-                                return;
-                            }
-                        }
-                    };
-                    let saved = std::mem::take(&mut self.tracks);
-                    self.group_tracks_into_albums(raw, None);
-                    let ordered: Vec<DiscographySong> =
-                        self.tracks.iter().filter(|t| !t.is_album_header()).cloned().collect();
-                    self.tracks = saved;
-                    ordered
-                }
-                ActiveTab::Albums => {
-                    let albums =
-                        search_ranked_refs(&self.albums, &self.state.albums_search_term, true);
-                    let selected = self.state.selected_album.selected().unwrap_or(0);
-                    let Some(id) = albums.get(selected).map(|a| a.id.clone()) else {
-                        return;
-                    };
-                    if let Some(facet) = crate::album_groups::AlbumFacet::from_row_id(&id) {
-                        self.queue_album_group(&facet, crate::album_groups::GroupQueue::Play).await;
-                        return;
+        let Some(which) = self.focused() else {
+            return;
+        };
+        let id = self.selected_id(which);
+        let client = self.client.clone();
+
+        let tracks: Vec<DiscographySong> = match which {
+            Selectable::Artist => {
+                let raw = match get_discography(&self.db.pool, &id, client.as_ref()).await {
+                    Ok(t) if !t.is_empty() => t,
+                    _ => {
+                        let Some(client) = &client else { return };
+                        let Ok(t) = client.discography(&id).await else { return };
+                        t
                     }
-                    match get_album_tracks(&self.db.pool, &id, self.client.as_ref()).await {
-                        Ok(t) if !t.is_empty() => t,
-                        _ => {
-                            if let Some(client) = self.client.as_ref() {
-                                match client.album_tracks(&id).await {
-                                    Ok(t) => t,
-                                    Err(_) => return,
-                                }
-                            } else {
-                                return;
-                            }
-                        }
+                };
+                // grouping is what puts a discography in play order
+                let saved = std::mem::take(&mut self.tracks);
+                self.group_tracks_into_albums(raw, None);
+                let ordered = std::mem::replace(&mut self.tracks, saved);
+                ordered.into_iter().filter(|t| !t.is_album_header()).collect()
+            }
+            Selectable::Album => {
+                if let Some(facet) = crate::album_groups::AlbumFacet::from_row_id(&id) {
+                    self.queue_album_group(&facet, crate::album_groups::GroupQueue::Play).await;
+                    return;
+                }
+                match get_album_tracks(&self.db.pool, &id, client.as_ref()).await {
+                    Ok(t) if !t.is_empty() => t,
+                    _ => {
+                        let Some(client) = &client else { return };
+                        let Ok(t) = client.album_tracks(&id).await else { return };
+                        t
                     }
                 }
-                ActiveTab::Playlists => {
-                    let selected = self.state.selected_playlist.selected().unwrap_or(0);
-                    let Some(id) = self.playlists.get(selected).map(|p| p.id.clone()) else {
-                        return;
-                    };
-                    match get_playlist_tracks(&self.db.pool, &id, self.client.as_ref()).await {
-                        Ok(t) if !t.is_empty() => t,
-                        _ => {
-                            if let Some(client) = self.client.as_ref() {
-                                match client.playlist(&id, None).await {
-                                    Ok(r) => r.items,
-                                    Err(_) => return,
-                                }
-                            } else {
-                                return;
-                            }
-                        }
+            }
+            Selectable::Playlist => {
+                match get_playlist_tracks(&self.db.pool, &id, client.as_ref()).await {
+                    Ok(t) if !t.is_empty() => t,
+                    _ => {
+                        let Some(client) = &client else { return };
+                        let Ok(playlist) = client.playlist(&id, None).await else { return };
+                        playlist.items
                     }
                 }
-                _ => return,
-            },
-            ActiveSection::Tracks => match self.state.active_tab {
-                ActiveTab::Library => {
-                    self.tracks.iter().filter(|t| !t.is_album_header()).cloned().collect()
-                }
-                ActiveTab::Albums => self.album_tracks.clone(),
-                ActiveTab::Playlists => self.playlist_tracks.clone(),
-                _ => return,
-            },
-            _ => return,
+            }
+            Selectable::Track => {
+                self.tracks.iter().filter(|t| !t.is_album_header()).cloned().collect()
+            }
+            Selectable::AlbumTrack => self.album_tracks.clone(),
+            Selectable::PlaylistTrack => self.playlist_tracks.clone(),
+            Selectable::Popup => return,
         };
         let tracks: Vec<_> = tracks.into_iter().filter(|t| !t.disliked).collect();
         self.initiate_main_queue(&tracks, 0).await;
     }
 
     async fn execute_cancel_action(&mut self) {
-        let artist_id = self.get_id_of_selected(&self.artists, Selectable::Artist);
-        let album_id = self.get_id_of_selected(&self.albums, Selectable::Album);
-        let album_track_id = self.get_id_of_selected(&self.album_tracks, Selectable::AlbumTrack);
-        let track_id = self.get_id_of_selected(&self.tracks, Selectable::Track);
-        let playlist_id = self.get_id_of_selected(&self.playlists, Selectable::Playlist);
-        let playlist_track_id =
-            self.get_id_of_selected(&self.playlist_tracks, Selectable::PlaylistTrack);
+        let (tab, section) = (self.state.active_tab, self.state.active_section);
 
-        match self.state.active_tab {
-            ActiveTab::Library => match self.state.active_section {
-                ActiveSection::List => {
-                    self.state.artists_search_term = String::from("");
-                    self.reposition_cursor(&artist_id, Selectable::Artist);
-                }
-                ActiveSection::Tracks => {
-                    self.state.tracks_search_term = String::from("");
-                    self.reposition_cursor(&track_id, Selectable::Track);
-                }
-                _ => {}
-            },
-            ActiveTab::Albums => match self.state.active_section {
-                ActiveSection::List => {
-                    // steps out of an open genre / year
-                    if self.state.albums_search_term.is_empty() && self.close_album_group() {
-                        return;
-                    }
-                    self.state.albums_search_term = String::from("");
-                    self.reposition_cursor(&album_id, Selectable::Album);
-                }
-                ActiveSection::Tracks => {
-                    self.state.album_tracks_search_term = String::from("");
-                    self.reposition_cursor(&album_track_id, Selectable::AlbumTrack);
-                }
-                _ => {}
-            },
-            ActiveTab::Playlists => match self.state.active_section {
-                ActiveSection::List => {
-                    self.state.playlists_search_term = String::from("");
-                    self.reposition_cursor(&playlist_id, Selectable::Playlist);
-                }
-                ActiveSection::Tracks => {
-                    self.state.playlist_tracks_search_term = String::from("");
-                    self.reposition_cursor(&playlist_track_id, Selectable::PlaylistTrack);
-                }
-                ActiveSection::Popup => {
-                    self.state.active_section = self.state.last_section;
-                }
-                _ => {}
-            },
-            ActiveTab::Search => {
-                self.searching = false;
-                self.search_term = String::from("");
-                self.state.active_tab = ActiveTab::Library;
-            }
+        if tab == ActiveTab::Search {
+            self.searching = false;
+            self.search_term.clear();
+            self.state.active_tab = ActiveTab::Library;
+            return;
+        }
+        if tab == ActiveTab::Playlists && section == ActiveSection::Popup {
+            self.state.active_section = self.state.last_section;
+            return;
+        }
+        // steps out of an open genre / year
+        if tab == ActiveTab::Albums
+            && section == ActiveSection::List
+            && self.state.albums_search_term.is_empty()
+            && self.close_album_group()
+        {
+            return;
+        }
+        if let Some(which) = self.focused() {
+            self.edit_search_term(which, String::clear);
         }
     }
 
@@ -2477,23 +1683,19 @@ impl App {
     /// The full list a queue action operates on, plus the selected track's position in it. For the
     /// discography that's the model and a model index, never the rendered rows.
     fn selected_tracks_and_index(&self) -> Option<(Vec<DiscographySong>, usize)> {
-        match self.state.active_tab {
+        let which = match self.state.active_tab {
             ActiveTab::Library => {
                 let row = self.state.selected_track.selected().unwrap_or(0);
-                Some((self.tracks.clone(), self.track_view().model_index(row)?))
+                return Some((self.tracks.clone(), self.track_view().model_index(row)?));
             }
-            ActiveTab::Albums => {
-                let id = self.get_id_of_selected(&self.album_tracks, Selectable::AlbumTrack);
-                let pos = self.album_tracks.iter().position(|t| t.id == id)?;
-                Some((self.album_tracks.clone(), pos))
-            }
-            ActiveTab::Playlists => {
-                let id = self.get_id_of_selected(&self.playlist_tracks, Selectable::PlaylistTrack);
-                let pos = self.playlist_tracks.iter().position(|t| t.id == id)?;
-                Some((self.playlist_tracks.clone(), pos))
-            }
-            _ => None,
-        }
+            ActiveTab::Albums => Selectable::AlbumTrack,
+            ActiveTab::Playlists => Selectable::PlaylistTrack,
+            ActiveTab::Search => return None,
+        };
+        let id = self.selected_id(which);
+        let tracks = self.track_list(which)?;
+        let pos = tracks.iter().position(|t| t.id == id)?;
+        Some((tracks.clone(), pos))
     }
 
     async fn emplace_temp(&mut self, start: bool) {
@@ -2513,53 +1715,100 @@ impl App {
         if self.state.active_section != ActiveSection::Tracks {
             return;
         }
-        match self.state.active_tab {
-            ActiveTab::Library => {
-                let id = self.get_id_of_selected(&self.tracks, Selectable::Track);
-                let Some(track) = self.tracks.iter().find(|t| t.id == id) else {
-                    return;
-                };
-                if let Some(album_id) = track.header_album_id() {
-                    let album_tracks = crate::discography::album_tracks(&self.tracks, album_id)
-                        .into_iter()
-                        .cloned()
-                        .collect::<Vec<DiscographySong>>();
-                    self.append_to_main_queue(&album_tracks, 0).await;
-                    return;
-                }
-                let track = track.clone();
-                self.append_to_main_queue(std::slice::from_ref(&track), 0).await;
-            }
-            ActiveTab::Albums => {
-                let id = self.get_id_of_selected(&self.album_tracks, Selectable::AlbumTrack);
-                let Some(track) = self.album_tracks.iter().find(|t| t.id == id).cloned() else {
-                    return;
-                };
-                self.append_to_main_queue(std::slice::from_ref(&track), 0).await;
-            }
-            ActiveTab::Playlists => {
-                let id = self.get_id_of_selected(&self.playlist_tracks, Selectable::PlaylistTrack);
-                let Some(track) = self.playlist_tracks.iter().find(|t| t.id == id).cloned() else {
-                    return;
-                };
-                self.append_to_main_queue(std::slice::from_ref(&track), 0).await;
-            }
-            _ => {}
-        }
+        let Some(which) = self.focused() else {
+            return;
+        };
+        let id = self.selected_id(which);
+        let Some(track) = self.track_list(which).and_then(|l| l.iter().find(|t| t.id == id)) else {
+            return;
+        };
+        let tracks: Vec<DiscographySong> = match track.header_album_id() {
+            // a discography header stands for its album
+            Some(album_id) => crate::discography::album_tracks(&self.tracks, album_id)
+                .into_iter()
+                .cloned()
+                .collect(),
+            None => vec![track.clone()],
+        };
+        self.append_to_main_queue(&tracks, 0).await;
     }
 
     async fn toggle_favorite_queue_item(&mut self, index: usize) {
-        let Some(client) = &self.client else { return };
         let Some(song) = self.state.queue.get(index) else { return };
         let (id, favorite) = (song.id.clone(), !song.is_favorite);
+        self.set_track_favorite(&id, favorite).await;
+    }
 
-        if client.set_favorite(&id, favorite).await.is_err() {
+    async fn toggle_favorite(&mut self) {
+        if self.state.active_section == ActiveSection::Queue {
+            let selected = self.state.selected_queue_item.selected().unwrap_or(0);
+            return self.toggle_favorite_queue_item(selected).await;
+        }
+
+        let Some(which) = self.focused() else {
+            return;
+        };
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        let id = self.selected_id(which);
+
+        match which {
+            Selectable::Artist => {
+                let Some(artist) = self.original_artists.iter_mut().find(|a| a.id == id) else {
+                    return;
+                };
+                let favorite = !artist.user_data.is_favorite;
+                artist.user_data.is_favorite = favorite;
+                let _ = client.set_favorite(&id, favorite).await;
+                let _ = set_favorite_artist(&self.db.pool, &id, favorite).await;
+                self.reorder_lists();
+            }
+            Selectable::Album => {
+                let Some(album) = self.original_albums.iter().find(|a| a.id == id) else {
+                    return;
+                };
+                self.set_album_favorite(&id, !album.user_data.is_favorite).await;
+            }
+            Selectable::Playlist => {
+                let Some(playlist) = self.original_playlists.iter_mut().find(|p| p.id == id) else {
+                    return;
+                };
+                let favorite = !playlist.user_data.is_favorite;
+                playlist.user_data.is_favorite = favorite;
+                let _ = client.set_favorite(&id, favorite).await;
+                let _ = set_favorite_playlist(&self.db.pool, &id, favorite).await;
+                self.reorder_lists();
+            }
+            Selectable::Track | Selectable::AlbumTrack | Selectable::PlaylistTrack => {
+                let Some(track) =
+                    self.track_list(which).and_then(|l| l.iter().find(|t| t.id == id))
+                else {
+                    return;
+                };
+                let favorite = !track.user_data.is_favorite;
+                // a discography header stands for its album
+                return match track.header_album_id().map(String::from) {
+                    Some(album_id) => self.set_album_favorite(&album_id, favorite).await,
+                    None => self.set_track_favorite(&id, favorite).await,
+                };
+            }
+            Selectable::Popup => return,
+        }
+        // favourites sort first, so the item may have moved
+        self.reposition_cursor(&id, which);
+    }
+
+    /// Favourite a track on the server, in the db, and everywhere it is listed.
+    async fn set_track_favorite(&mut self, id: &String, favorite: bool) {
+        let Some(client) = &self.client else { return };
+        if client.set_favorite(id, favorite).await.is_err() {
             self.warn("Failed to update favorite");
             return;
         }
-        let _ = set_favorite_track(&self.db.pool, &id, favorite).await;
+        let _ = set_favorite_track(&self.db.pool, id, favorite).await;
 
-        for song in self.state.queue.iter_mut().filter(|s| s.id == id) {
+        for song in self.state.queue.iter_mut().filter(|s| &s.id == id) {
             song.is_favorite = favorite;
         }
         for track in self
@@ -2567,455 +1816,27 @@ impl App {
             .iter_mut()
             .chain(self.album_tracks.iter_mut())
             .chain(self.playlist_tracks.iter_mut())
-            .filter(|t| t.id == id)
+            .filter(|t| &t.id == id)
         {
             track.user_data.is_favorite = favorite;
         }
     }
 
-    async fn toggle_favorite(&mut self) {
-        match self.state.active_section {
-            ActiveSection::List => {
-                if let Some(client) = &self.client {
-                    match self.state.active_tab {
-                        ActiveTab::Library => {
-                            let id = self.get_id_of_selected(&self.artists, Selectable::Artist);
-                            if let Some(artist) =
-                                self.original_artists.iter_mut().find(|a| a.id == id)
-                            {
-                                let _ = client
-                                    .set_favorite(&artist.id, !artist.user_data.is_favorite)
-                                    .await;
-                                let _ = set_favorite_artist(
-                                    &self.db.pool,
-                                    &artist.id,
-                                    !artist.user_data.is_favorite,
-                                )
-                                .await;
-                                artist.user_data.is_favorite = !artist.user_data.is_favorite;
-                                self.reorder_lists();
-                                self.reposition_cursor(&id, Selectable::Artist);
-                            }
-                        }
-                        ActiveTab::Albums => {
-                            let id = self.get_id_of_selected(&self.albums, Selectable::Album);
-                            if let Some(album) =
-                                self.original_albums.iter_mut().find(|a| a.id == id)
-                            {
-                                let _ = client
-                                    .set_favorite(&album.id, !album.user_data.is_favorite)
-                                    .await;
+    /// Same for an album, including its header in the open discography.
+    async fn set_album_favorite(&mut self, id: &String, favorite: bool) {
+        let Some(client) = &self.client else { return };
+        let _ = client.set_favorite(id, favorite).await;
+        let _ = set_favorite_album(&self.db.pool, id, favorite).await;
 
-                                let _ = set_favorite_album(
-                                    &self.db.pool,
-                                    &album.id,
-                                    !album.user_data.is_favorite,
-                                )
-                                .await;
-                                album.user_data.is_favorite = !album.user_data.is_favorite;
-                                self.reorder_lists();
-                                self.reposition_cursor(&id, Selectable::Album);
-                            }
-                            if let Some(album) = self
-                                .tracks
-                                .iter_mut()
-                                .find(|a| a.header_album_id() == Some(id.as_str()))
-                            {
-                                album.user_data.is_favorite = !album.user_data.is_favorite;
-                            }
-                        }
-                        ActiveTab::Playlists => {
-                            let id = self.get_id_of_selected(&self.playlists, Selectable::Playlist);
-                            if let Some(playlist) =
-                                self.original_playlists.iter_mut().find(|a| a.id == id)
-                            {
-                                let _ = client
-                                    .set_favorite(&playlist.id, !playlist.user_data.is_favorite)
-                                    .await;
-                                let _ = set_favorite_playlist(
-                                    &self.db.pool,
-                                    &playlist.id,
-                                    !playlist.user_data.is_favorite,
-                                )
-                                .await;
-                                playlist.user_data.is_favorite = !playlist.user_data.is_favorite;
-                                self.reorder_lists();
-                                self.reposition_cursor(&id, Selectable::Playlist);
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            ActiveSection::Tracks => {
-                if let Some(client) = &self.client {
-                    match self.state.active_tab {
-                        ActiveTab::Library => {
-                            let id = self.get_id_of_selected(&self.tracks, Selectable::Track);
-                            if let Some(track) = self.tracks.iter_mut().find(|t| t.id == id) {
-                                let _ = client
-                                    .set_favorite(&track.id, !track.user_data.is_favorite)
-                                    .await;
-                                let _ = set_favorite_track(
-                                    &self.db.pool,
-                                    &track.id,
-                                    !track.user_data.is_favorite,
-                                )
-                                .await;
-                                track.user_data.is_favorite = !track.user_data.is_favorite;
-                                if let Some(tr) =
-                                    self.state.queue.iter_mut().find(|t| t.id == track.id)
-                                {
-                                    tr.is_favorite = !tr.is_favorite;
-                                }
-                                if track.is_album_header() {
-                                    let id = track.id.replace("_album_", "");
-                                    if let Some(album) = self.albums.iter_mut().find(|a| a.id == id)
-                                    {
-                                        album.user_data.is_favorite = !album.user_data.is_favorite;
-                                    }
-                                    let _ = set_favorite_album(
-                                        &self.db.pool,
-                                        &id,
-                                        !track.user_data.is_favorite,
-                                    )
-                                    .await;
-                                    if let Some(album) =
-                                        self.original_albums.iter_mut().find(|a| a.id == id)
-                                    {
-                                        album.user_data.is_favorite = !album.user_data.is_favorite;
-                                    }
-                                    self.reorder_lists();
-                                }
-                            }
-                        }
-                        ActiveTab::Albums => {
-                            let id =
-                                self.get_id_of_selected(&self.album_tracks, Selectable::AlbumTrack);
-                            if let Some(track) = self.album_tracks.iter_mut().find(|t| t.id == id) {
-                                let _ = client
-                                    .set_favorite(&track.id, !track.user_data.is_favorite)
-                                    .await;
-                                let _ = set_favorite_track(
-                                    &self.db.pool,
-                                    &track.id,
-                                    !track.user_data.is_favorite,
-                                )
-                                .await;
-                                track.user_data.is_favorite = !track.user_data.is_favorite;
-                                if let Some(tr) =
-                                    self.state.queue.iter_mut().find(|t| t.id == track.id)
-                                {
-                                    tr.is_favorite = !tr.is_favorite;
-                                }
-                            }
-                        }
-                        ActiveTab::Playlists => {
-                            let id = self.get_id_of_selected(
-                                &self.playlist_tracks,
-                                Selectable::PlaylistTrack,
-                            );
-                            if let Some(track) =
-                                self.playlist_tracks.iter_mut().find(|t| t.id == id)
-                            {
-                                let _ = client
-                                    .set_favorite(&track.id, !track.user_data.is_favorite)
-                                    .await;
-                                let _ = set_favorite_track(
-                                    &self.db.pool,
-                                    &track.id,
-                                    !track.user_data.is_favorite,
-                                )
-                                .await;
-                                track.user_data.is_favorite = !track.user_data.is_favorite;
-                                if let Some(tr) =
-                                    self.state.queue.iter_mut().find(|t| t.id == track.id)
-                                {
-                                    tr.is_favorite = !tr.is_favorite;
-                                }
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            ActiveSection::Queue => {
-                let selected = self.state.selected_queue_item.selected().unwrap_or(0);
-                self.toggle_favorite_queue_item(selected).await;
-            }
-            _ => {}
+        for album in self.original_albums.iter_mut().filter(|a| &a.id == id) {
+            album.user_data.is_favorite = favorite;
         }
-    }
-
-    /// `d` / `D` on the album or playlist list acts on the whole album / playlist.
-    async fn download_selected_container(&mut self, remove: bool) {
-        let result = match self.state.active_tab {
-            ActiveTab::Albums => {
-                let id = self.get_id_of_selected(&self.albums, Selectable::Album);
-                if crate::album_groups::is_group_row(&id) {
-                    self.warn("Open the group to download its albums");
-                    return;
-                }
-                let Some(album) = self.albums.iter().find(|a| a.id == id).cloned() else {
-                    return;
-                };
-                self.download_album(&album, remove).await
-            }
-            ActiveTab::Playlists => {
-                let id = self.get_id_of_selected(&self.playlists, Selectable::Playlist);
-                let Some(playlist) = self.playlists.iter().find(|p| p.id == id).cloned() else {
-                    return;
-                };
-                self.download_playlist(&playlist.id, &playlist.name, remove).await
-            }
-            _ => return,
-        };
-
-        if let Err(e) = result {
-            self.error(e);
-        }
-    }
-
-    /// Queue (or remove) every track of an album. Downloads refresh the discography in the
-    /// background first since the tracks may never have been fetched; removals act on what is
-    /// already stored locally.
-    pub async fn download_album(&mut self, album: &Album, remove: bool) -> Result<(), String> {
-        if remove {
-            let tracks = get_album_tracks(&self.db.pool, &album.id, self.client.as_ref())
-                .await
-                .map_err(|_| format!("Failed fetching tracks of {}.", album.name))?;
-            return self.queue_tracks_download_now(tracks, &album.name, true).await;
-        }
-
-        let Some(client) = self.client.clone() else {
-            return Err("Not available offline.".to_string());
-        };
-        let parent = match album.album_artists.first() {
-            Some(artist) => artist.id.clone(),
-            None => album.parent_id.clone(),
-        };
-
-        self.notify(format!("Fetching {}", album.name));
-        let pool = Arc::clone(&self.db.pool);
-        let status_tx = self.db.status_tx.clone();
-        let cmd_tx = self.db.cmd_tx.clone();
-        let album_id = album.id.clone();
-        let name = album.name.clone();
-        tokio::spawn(async move {
-            let refreshed = t_discography_updater(
-                Arc::clone(&pool),
-                parent.clone(),
-                status_tx.clone(),
-                Arc::clone(&client),
-            )
-            .await
-            .is_ok();
-            let tracks = if refreshed {
-                get_album_tracks(&pool, &album_id, Some(&client)).await.ok()
-            } else {
-                None
-            };
-            let status = match tracks {
-                Some(tracks) => queue_tracks_download(&cmd_tx, tracks, &name, false).await,
-                None => Status::Error { error: format!("Failed to fetch {}.", name) },
-            };
-            let _ = status_tx.send(status).await;
-        });
-        Ok(())
-    }
-
-    /// Same for a playlist. Membership is only in the db once the playlist has been opened, so
-    /// downloads refresh it first.
-    pub async fn download_playlist(
-        &mut self,
-        playlist_id: &str,
-        name: &str,
-        remove: bool,
-    ) -> Result<(), String> {
-        if remove {
-            let tracks = get_playlist_tracks(&self.db.pool, playlist_id, self.client.as_ref())
-                .await
-                .map_err(|_| "Failed fetching playlist tracks.".to_string())?;
-            return self.queue_tracks_download_now(tracks, name, true).await;
-        }
-
-        let Some(client) = self.client.clone() else {
-            return Err("Not available offline.".to_string());
-        };
-
-        self.notify(format!("Fetching {}", name));
-        let pool = Arc::clone(&self.db.pool);
-        let status_tx = self.db.status_tx.clone();
-        let cmd_tx = self.db.cmd_tx.clone();
-        let playlist_id = playlist_id.to_string();
-        let name = name.to_string();
-        tokio::spawn(async move {
-            let refreshed = t_playlist_updater(
-                Arc::clone(&pool),
-                playlist_id.clone(),
-                status_tx.clone(),
-                Arc::clone(&client),
-            )
-            .await
-            .is_ok();
-            let tracks = if refreshed {
-                get_playlist_tracks(&pool, &playlist_id, Some(&client)).await.ok()
-            } else {
-                None
-            };
-            let status = match tracks {
-                Some(tracks) => queue_tracks_download(&cmd_tx, tracks, &name, false).await,
-                None => Status::Error { error: format!("Failed to fetch {}.", name) },
-            };
-            let _ = status_tx.send(status).await;
-        });
-        Ok(())
-    }
-
-    async fn queue_tracks_download_now(
-        &mut self,
-        tracks: Vec<DiscographySong>,
-        name: &str,
-        remove: bool,
-    ) -> Result<(), String> {
-        match queue_tracks_download(&self.db.cmd_tx, tracks, name, remove).await {
-            Status::Notice { message } => {
-                self.notify(message);
-                Ok(())
-            }
-            Status::Error { error } => Err(error),
-            _ => Ok(()),
-        }
-    }
-
-    async fn download(&mut self, remove: bool) {
-        if self.state.active_section == ActiveSection::List {
-            self.download_selected_container(remove).await;
-            return;
-        }
-        if self.state.active_section != ActiveSection::Tracks {
-            return;
-        }
-
-        let (id, selectable, playlist_id) = match self.state.active_tab {
-            ActiveTab::Library => {
-                (self.get_id_of_selected(&self.tracks, Selectable::Track), Selectable::Track, None)
-            }
-            ActiveTab::Albums => (
-                self.get_id_of_selected(&self.album_tracks, Selectable::AlbumTrack),
-                Selectable::AlbumTrack,
-                None,
-            ),
-            ActiveTab::Playlists => (
-                self.get_id_of_selected(&self.playlist_tracks, Selectable::PlaylistTrack),
-                Selectable::PlaylistTrack,
-                Some(self.state.current_playlist.id.clone()),
-            ),
-            _ => return,
-        };
-
-        let tracks = match selectable {
-            Selectable::Track => &mut self.tracks,
-            Selectable::AlbumTrack => &mut self.album_tracks,
-            Selectable::PlaylistTrack => &mut self.playlist_tracks,
-            _ => unreachable!(),
-        };
-
-        if let (Selectable::Track, Some(album_id)) =
-            (&selectable, id.strip_prefix(crate::discography::ALBUM_HEADER_PREFIX))
+        if let Some(header) =
+            self.tracks.iter_mut().find(|t| t.header_album_id() == Some(id.as_str()))
         {
-            let album_tracks = crate::discography::album_tracks(&self.tracks, album_id)
-                .into_iter()
-                .cloned()
-                .collect::<Vec<_>>();
-
-            if remove {
-                let _ = self
-                    .db
-                    .cmd_tx
-                    .send(Command::Remove(RemoveCommand::Tracks { tracks: album_tracks.clone() }))
-                    .await;
-
-                if self.client.is_none() {
-                    for track in album_tracks {
-                        self.tracks.retain(|t| t.id != track.id);
-                        self.album_tracks.retain(|t| t.id != track.id);
-                        self.playlist_tracks.retain(|t| t.id != track.id);
-                        let _ = self.remove_from_queue_by_id(track.id).await;
-                    }
-                }
-            } else {
-                let to_download = album_tracks
-                    .into_iter()
-                    .filter(|t| !matches!(t.download_status, DownloadStatus::Downloaded))
-                    .collect::<Vec<_>>();
-
-                let _ = self
-                    .db
-                    .cmd_tx
-                    .send(Command::Download(DownloadCommand::Tracks { tracks: to_download }))
-                    .await;
-            }
-
-            return;
+            header.user_data.is_favorite = favorite;
         }
-
-        // Single track handling
-        if let Some(track) = tracks.iter_mut().find(|t| t.id == id) {
-            if remove {
-                track.download_status = DownloadStatus::NotDownloaded;
-
-                let _ = self
-                    .db
-                    .cmd_tx
-                    .send(Command::Remove(RemoveCommand::Track { track: Box::new(track.clone()) }))
-                    .await;
-
-                if self.client.is_none() {
-                    self.tracks.retain(|t| t.id != id);
-                    self.album_tracks.retain(|t| t.id != id);
-                    self.playlist_tracks.retain(|t| t.id != id);
-                    let _ = self.remove_from_queue_by_id(id).await;
-                }
-            } else {
-                let _ = self
-                    .db
-                    .cmd_tx
-                    .send(Command::Download(DownloadCommand::Track {
-                        track: Box::new(track.clone()),
-                        playlist_id,
-                    }))
-                    .await;
-            }
-        }
-
-        // shared cleanup
-        let album_order = self.discography_album_ids();
-        self.group_tracks_into_albums(self.tracks.clone(), Some(album_order));
-
-        if self.tracks.is_empty() {
-            self.artists.retain(|t| t.id != self.state.current_artist.id);
-            self.original_artists.retain(|t| t.id != self.state.current_artist.id);
-        }
-
-        if self.album_tracks.is_empty() {
-            self.albums.retain(|t| t.id != self.state.current_album.id);
-            self.original_albums.retain(|t| t.id != self.state.current_album.id);
-        }
-
-        if self.playlist_tracks.is_empty() {
-            self.playlists.retain(|t| t.id != self.state.current_playlist.id);
-            self.original_playlists.retain(|t| t.id != self.state.current_playlist.id);
-        }
-
-        if self.tracks.is_empty() && self.album_tracks.is_empty() && self.playlist_tracks.is_empty()
-        {
-            self.state.active_section = ActiveSection::List;
-            self.state.active_tab = ActiveTab::Library;
-            self.state.selected_artist.select(Some(0));
-            self.state.selected_album.select(Some(0));
-            self.state.selected_playlist.select(Some(0));
-        }
+        self.reorder_lists();
     }
 
     /// Opens the playlist under the cursor.
@@ -3024,20 +1845,10 @@ impl App {
         self.state.playlist_tracks_search_term.clear();
         self.state.selected_playlist_track.select(Some(0));
 
-        let playlist_id = if !self.state.playlists_search_term.is_empty() {
-            let playlists =
-                search_ranked_refs(&self.playlists, &self.state.playlists_search_term, false);
-
-            let selected = self.state.selected_playlist.selected().unwrap_or(0);
-            playlists.get(selected).map(|p| p.id.clone())
-        } else {
-            let selected = self.state.selected_playlist.selected().unwrap_or(0);
-            self.playlists.get(selected).map(|p| p.id.clone())
-        };
-
-        let Some(id) = playlist_id else {
+        let id = self.selected_id(Selectable::Playlist);
+        if id.is_empty() {
             return;
-        };
+        }
 
         self.playlist(&id, limit).await;
 
@@ -3046,17 +1857,37 @@ impl App {
     }
 }
 
-fn move_down(selected: Option<usize>, len: usize) -> usize {
-    let sel = selected.unwrap_or(len.saturating_sub(1));
-    if sel + 1 >= len {
-        sel
-    } else {
-        sel + 1
+/// Row of `id` among the items `term` leaves; if it isn't one of them, its place in the full
+/// list. An empty id means the first row.
+fn row_of_id<T: Searchable>(items: &[T], term: &str, id: &str) -> Option<usize> {
+    if items.is_empty() {
+        return None;
     }
+    if id.is_empty() {
+        return Some(0);
+    }
+    search_ranked_indices(items, term, true)
+        .iter()
+        .position(|&i| items[i].id() == id)
+        .or_else(|| items.iter().position(|item| item.id() == id))
 }
 
-fn move_up(selected: Option<usize>) -> usize {
-    selected.unwrap_or(0).saturating_sub(1)
+/// The nearest row past `selected` whose name is filed under a different letter.
+fn other_letter_row<T: Searchable>(
+    items: &[T],
+    term: &str,
+    selected: usize,
+    forward: bool,
+    letter: impl Fn(&str) -> Option<char>,
+) -> Option<usize> {
+    let rows = search_ranked_indices(items, term, true);
+    let letter_at = |row: usize| letter(items[rows[row]].name());
+    let current = letter(items[*rows.get(selected)?].name());
+    if forward {
+        (selected + 1..rows.len()).find(|&row| letter_at(row) != current)
+    } else {
+        (0..selected).rev().find(|&row| letter_at(row) != current)
+    }
 }
 
 /// First track of the album whose header is at `header_row`, or the header itself when collapsed.
@@ -3108,6 +1939,7 @@ impl ActionCategory {
 /// Enum types for section switching
 /// Active global tab
 /// Used to identify which list is currently active for keyboard input and other context-sensitive actions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Selectable {
     Artist,
     Album,
@@ -3146,41 +1978,4 @@ pub enum SearchSection {
     Artists,
     Albums,
     Tracks,
-}
-
-/// Tracks already in the wanted state are skipped. Removal covers queued and in-flight
-/// downloads too, which the db task cancels.
-async fn queue_tracks_download(
-    cmd_tx: &tokio::sync::mpsc::Sender<Command>,
-    tracks: Vec<DiscographySong>,
-    name: &str,
-    remove: bool,
-) -> Status {
-    let tracks = tracks
-        .into_iter()
-        .filter(|t| {
-            if remove {
-                !matches!(t.download_status, DownloadStatus::NotDownloaded)
-            } else {
-                !matches!(t.download_status, DownloadStatus::Downloaded)
-            }
-        })
-        .collect::<Vec<_>>();
-
-    let n = tracks.len();
-    if n == 0 {
-        return Status::Notice { message: format!("Nothing to do for {}", name) };
-    }
-
-    let command = if remove {
-        Command::Remove(RemoveCommand::Tracks { tracks })
-    } else {
-        Command::Download(DownloadCommand::Tracks { tracks })
-    };
-    if cmd_tx.send(command).await.is_err() {
-        return Status::Error { error: "Database task is gone.".to_string() };
-    }
-
-    let verb = if remove { "Removing" } else { "Downloading" };
-    Status::Notice { message: format!("{} {} tracks from {}", verb, n, name) }
 }

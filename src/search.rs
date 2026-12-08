@@ -370,7 +370,7 @@ impl App {
                 // in the Music tab, select this artist
                 self.state.active_tab = ActiveTab::Library;
                 self.state.active_section = ActiveSection::List;
-                self.artist_select_by_index(0);
+                self.select_by_index(Selectable::Artist, 0);
                 self.state.artists_search_term = String::from("");
 
                 // find the artist in the artists list using .id
@@ -378,7 +378,7 @@ impl App {
 
                 if let Some(art) = artist {
                     let index = self.artists.iter().position(|a| a.id == art.id).unwrap_or(0);
-                    self.artist_select_by_index(index);
+                    self.select_by_index(Selectable::Artist, index);
 
                     let selected = self.state.selected_artist.selected().unwrap_or(0);
                     self.discography(&self.artists[selected].id.clone()).await;
@@ -445,7 +445,7 @@ impl App {
                 self.state.artists_search_term = String::from("");
 
                 let index = self.artists.iter().position(|a| a.id == artist_id).unwrap_or(0);
-                self.artist_select_by_index(index);
+                self.select_by_index(Selectable::Artist, index);
 
                 let selected = self.state.selected_artist.selected().unwrap_or(0);
                 self.discography(&self.artists[selected].id.clone()).await;
@@ -512,7 +512,7 @@ impl App {
                 self.state.artists_search_term = String::from("");
 
                 let index = self.artists.iter().position(|a| a.id == artist_id).unwrap_or(0);
-                self.artist_select_by_index(index);
+                self.select_by_index(Selectable::Artist, index);
 
                 let selected = self.state.selected_artist.selected().unwrap_or(0);
                 self.discography(&self.artists[selected].id.clone()).await;

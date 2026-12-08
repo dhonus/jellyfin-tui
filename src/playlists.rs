@@ -423,7 +423,7 @@ impl App {
         // swap with neighbor (item keeps moving)
         self.playlist_tracks.swap(idx, new_idx);
         self.renumber_playlist_positions();
-        self.playlist_track_select_by_index(new_idx);
+        self.select_by_index(Selectable::PlaylistTrack, new_idx);
     }
 
     /// Keep `playlist_position` equal to the entry's index after mutating `playlist_tracks`.
@@ -480,7 +480,7 @@ impl App {
             self.playlist_tracks.insert(origin, item);
         }
         self.renumber_playlist_positions();
-        self.playlist_track_select_by_index(origin);
+        self.select_by_index(Selectable::PlaylistTrack, origin);
 
         self.playlist_editing = false;
         self.playlist_edit_origin_index = None;
@@ -598,7 +598,7 @@ impl App {
             self.playlist_tracks.retain(|t| !removed_ids.contains(&t.id));
             let rows_removed = before - self.playlist_tracks.len();
             self.renumber_playlist_positions();
-            self.playlist_track_select_by_index(0);
+            self.select_by_index(Selectable::PlaylistTrack, 0);
 
             // server drops every copy
             let _ = self

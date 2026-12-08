@@ -193,7 +193,7 @@ impl App {
             return;
         }
 
-        let track_id = self.get_id_of_selected(&self.tracks, Selectable::Track);
+        let track_id = self.selected_id(Selectable::Track);
 
         // first we sort the songs by album
         tracks.sort_by(|a, b| a.album_id.cmp(&b.album_id));

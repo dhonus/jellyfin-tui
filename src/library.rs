@@ -778,10 +778,8 @@ impl App {
         let mut track_highlight_style = self.selection_style(focused);
 
         let selected_track = match self.state.active_tab {
-            ActiveTab::Library => self.get_id_of_selected(&self.tracks, Selectable::Track),
-            ActiveTab::Albums => {
-                self.get_id_of_selected(&self.album_tracks, Selectable::AlbumTrack)
-            }
+            ActiveTab::Library => self.selected_id(Selectable::Track),
+            ActiveTab::Albums => self.selected_id(Selectable::AlbumTrack),
             _ => return,
         };
         if current_track.is_some() && current_track.unwrap().id == selected_track {

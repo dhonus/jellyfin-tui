@@ -220,7 +220,7 @@ impl App {
         self.state.albums_search_term.clear();
         self.state.active_section = ActiveSection::List;
         self.reorder_lists();
-        self.album_select_by_index(0);
+        self.select_by_index(Selectable::Album, 0);
         self.rearm_auto_browse();
 
         if !self.preferences.album_views_discovered {
@@ -247,7 +247,7 @@ impl App {
         self.state.album_view = AlbumView::Albums;
         self.state.albums_search_term.clear();
         self.reorder_lists();
-        self.album_select_by_index(0);
+        self.select_by_index(Selectable::Album, 0);
         self.rearm_auto_browse();
         true
     }

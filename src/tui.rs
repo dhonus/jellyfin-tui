@@ -1081,9 +1081,9 @@ impl App {
 
     /// This will re-compute the order of any list that allows sorting and filtering
     pub fn reorder_lists(&mut self) {
-        let artist_id = self.get_id_of_selected(&self.artists, Selectable::Artist);
-        let track_id = self.get_id_of_selected(&self.tracks, Selectable::Track);
-        let album_id = self.get_id_of_selected(&self.albums, Selectable::Album);
+        let artist_id = self.selected_id(Selectable::Artist);
+        let track_id = self.selected_id(Selectable::Track);
+        let album_id = self.selected_id(Selectable::Album);
 
         self.artists = self.original_artists.clone();
         self.albums = self.original_albums.clone();
@@ -2790,8 +2790,8 @@ impl App {
         self.reposition_cursor(&current_album_id, Selectable::Album);
 
         self.reveal_track(&selected_track_id);
-        self.playlist_track_select_by_index(playlist_track_index);
-        self.album_track_select_by_index(album_track_index);
+        self.select_by_index(Selectable::PlaylistTrack, playlist_track_index);
+        self.select_by_index(Selectable::AlbumTrack, album_track_index);
 
         if let Some(ref controls) = self.controls {
             controls.update(
