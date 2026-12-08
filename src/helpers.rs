@@ -588,7 +588,8 @@ pub struct Preferences {
     #[serde(default = "Preferences::default_theme")]
     pub theme: String,
 
-    // (List, Tracks, Lyrics+Queue) width percentages for the horizontal layout. Must add up to 100.
+    // (List, Tracks, Lyrics+Queue) width percentages for the horizontal layout, as they come out
+    // in a REFERENCE_WIDTH wide terminal - see horizontal_pane_widths. Must add up to 100.
     #[serde(
         default = "Preferences::default_horizontal_pane_ratios",
         alias = "constraint_width_percentages_music"
@@ -627,6 +628,14 @@ pub struct Preferences {
 }
 
 const MIN_WIDTH: u16 = 10;
+/// Terminal width at which the horizontal pane ratios are literal percentages.
+const REFERENCE_WIDTH: f32 = 200.0;
+/// How fast the ratios flatten as the terminal narrows: the exponent they are raised to drops by
+/// this much every time the width shrinks by a factor of e. Has to stay under 1 / ln(80 / 10),
+/// the widest spread MIN_WIDTH allows, or the smallest pane would shrink as the terminal grows.
+const WIDTH_CURVE: f32 = 0.45;
+const MIN_EXPONENT: f32 = 0.5;
+const MAX_EXPONENT: f32 = 1.25;
 impl Preferences {
     /// Files written before this was one setting only carry `large_art`.
     pub fn player_layout(&self) -> PlayerLayout {
@@ -717,11 +726,41 @@ impl Preferences {
         5
     }
 
+    /// Column widths of the (List, Tracks, Lyrics+Queue) panes in a `width` wide terminal.
+    ///
+    /// The stored ratios are literal percentages only at `REFERENCE_WIDTH`. A plain percentage
+    /// that reads well full screen is a sliver in a small window, so each ratio is raised to an
+    /// exponent that follows the log of the width: below the reference the split flattens toward
+    /// even thirds, above it the larger panes take more of the extra room. The order of the panes
+    /// never changes, and a small pane ends up about as many columns wide in any window.
+    pub(crate) fn horizontal_pane_widths(&self, width: u16) -> [u16; 3] {
+        let (a, b, c) = self.horizontal_pane_ratios;
+        let exponent = (1.0 + WIDTH_CURVE * (f32::from(width.max(1)) / REFERENCE_WIDTH).ln())
+            .clamp(MIN_EXPONENT, MAX_EXPONENT);
+        let weights = [a, b, c].map(|ratio| f32::from(ratio.max(1)).powf(exponent));
+        let total: f32 = weights.iter().sum();
+
+        let exact = weights.map(|weight| weight / total * f32::from(width));
+        let mut widths = exact.map(|cells| cells as u16);
+        // hand the columns lost to rounding down to the panes that lost the most
+        let mut by_remainder = [0, 1, 2];
+        by_remainder.sort_by(|&i, &j| exact[j].fract().total_cmp(&exact[i].fract()));
+        let leftover = width.saturating_sub(widths.iter().sum());
+        for &i in by_remainder.iter().take(leftover as usize) {
+            widths[i] += 1;
+        }
+        widths
+    }
+
+    /// Grows or shrinks the active pane at the cost of its neighbour. `width` is the terminal
+    /// width: side by side, one ratio point can be less than a column, so this keeps stepping
+    /// until the panes actually move.
     pub(crate) fn widen_current_pane(
         &mut self,
         active_section: &ActiveSection,
         up: bool,
         is_vertical: bool,
+        width: u16,
     ) {
         // In vertical mode the lyrics slot is fixed-height, so resizing from
         // the Lyrics pane would silently shift unrelated panes — skip it.
@@ -729,45 +768,41 @@ impl Preferences {
             return;
         }
 
-        let ratios = if is_vertical {
-            &mut self.vertical_pane_ratios
-        } else {
-            &mut self.horizontal_pane_ratios
-        };
-        let (a, b, c) = (&mut ratios.0, &mut ratios.1, &mut ratios.2);
-
-        match active_section {
-            ActiveSection::List => {
-                if up && *b > MIN_WIDTH {
-                    *a += 1;
-                    *b -= 1;
-                } else if !up && *a > MIN_WIDTH {
-                    *a -= 1;
-                    *b += 1;
-                }
-            }
-            ActiveSection::Tracks => {
-                if up && *c > MIN_WIDTH {
-                    *b += 1;
-                    *c -= 1;
-                } else if !up && *b > MIN_WIDTH {
-                    *b -= 1;
-                    *c += 1;
-                }
-            }
-            ActiveSection::Lyrics | ActiveSection::Queue => {
-                if up && *a > MIN_WIDTH {
-                    *c += 1;
-                    *a -= 1;
-                } else if !up && *c > MIN_WIDTH {
-                    *c -= 1;
-                    *a += 1;
-                }
-            }
-            _ => {}
+        if is_vertical {
+            Self::step_ratios(&mut self.vertical_pane_ratios, active_section, up);
+            return;
         }
 
+        let pane = match active_section {
+            ActiveSection::List => 0,
+            ActiveSection::Tracks => 1,
+            _ => 2,
+        };
+        let before = self.horizontal_pane_widths(width)[pane];
+        while Self::step_ratios(&mut self.horizontal_pane_ratios, active_section, up)
+            && self.horizontal_pane_widths(width)[pane] == before
+        {}
+    }
+
+    /// Moves one ratio point between the active pane and its neighbour. False once the pane
+    /// giving up room is at its minimum.
+    fn step_ratios(ratios: &mut (u16, u16, u16), active_section: &ActiveSection, up: bool) -> bool {
+        let (a, b, c) = (&mut ratios.0, &mut ratios.1, &mut ratios.2);
+        let (active, neighbour) = match active_section {
+            ActiveSection::List => (a, b),
+            ActiveSection::Tracks => (b, c),
+            ActiveSection::Lyrics | ActiveSection::Queue => (c, a),
+            _ => return false,
+        };
+        let (grows, shrinks) = if up { (active, neighbour) } else { (neighbour, active) };
+        if *shrinks <= MIN_WIDTH {
+            return false;
+        }
+        *grows += 1;
+        *shrinks -= 1;
+
         Self::normalize(ratios);
+        true
     }
 
     fn normalize(p: &mut (u16, u16, u16)) {

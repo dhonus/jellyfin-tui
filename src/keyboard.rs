@@ -664,7 +664,12 @@ impl App {
                 let is_vertical =
                     self.layout_mode.is_vertical(self.last_term_size.0, self.vertical_threshold);
                 if is_vertical == height {
-                    self.preferences.widen_current_pane(&self.state.active_section, grow, height)
+                    self.preferences.widen_current_pane(
+                        &self.state.active_section,
+                        grow,
+                        height,
+                        self.last_term_size.0,
+                    )
                 }
             }
             Action::Next => self.next().await,

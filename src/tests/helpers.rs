@@ -182,3 +182,69 @@ fn name_lists_stay_short_enough_for_a_toast() {
     assert_eq!(summarize_names(&ids(&["a", "b", "c", "d"])), "a, b, c +1 more");
     assert_eq!(summarize_names(&ids(&["a", "b", "c", "d", "e", "f"])), "a, b, c +3 more");
 }
+
+use crate::helpers::Preferences;
+use crate::keyboard::ActiveSection;
+
+fn prefs_with_ratios(ratios: (u16, u16, u16)) -> Preferences {
+    let mut prefs = Preferences::new(String::new());
+    prefs.horizontal_pane_ratios = ratios;
+    prefs
+}
+
+#[test]
+fn pane_widths_are_the_literal_percentages_at_the_reference_width() {
+    assert_eq!(prefs_with_ratios((22, 56, 22)).horizontal_pane_widths(200), [44, 112, 44]);
+}
+
+#[test]
+fn pane_widths_always_fill_the_terminal_exactly() {
+    for ratios in [(22, 56, 22), (10, 80, 10), (10, 10, 80), (33, 33, 34), (47, 13, 40)] {
+        let prefs = prefs_with_ratios(ratios);
+        for width in 0..=500 {
+            let widths = prefs.horizontal_pane_widths(width);
+            assert_eq!(widths.iter().sum::<u16>(), width, "{:?} at {}", ratios, width);
+        }
+    }
+}
+
+#[test]
+fn small_panes_keep_more_of_a_narrow_window_and_less_of_a_wide_one() {
+    let prefs = prefs_with_ratios((22, 56, 22));
+    let narrow = prefs.horizontal_pane_widths(100);
+    let wide = prefs.horizontal_pane_widths(300);
+    assert!(narrow[0] > 22, "{:?}", narrow);
+    assert!(narrow[1] > narrow[0], "the split must keep its order: {:?}", narrow);
+    assert!(wide[0] < 66, "{:?}", wide);
+}
+
+#[test]
+fn no_pane_gets_narrower_when_the_terminal_grows() {
+    for ratios in [(22, 56, 22), (10, 80, 10), (10, 10, 80), (80, 10, 10)] {
+        let prefs = prefs_with_ratios(ratios);
+        for width in 40..500 {
+            let (now, next) =
+                (prefs.horizontal_pane_widths(width), prefs.horizontal_pane_widths(width + 1));
+            assert!((0..3).all(|i| next[i] >= now[i]), "{:?}: {:?} -> {:?}", ratios, now, next);
+        }
+    }
+}
+
+#[test]
+fn every_resize_step_moves_the_panes_until_the_minimum() {
+    for width in [80, 100, 140, 200, 320] {
+        let mut prefs = prefs_with_ratios((22, 56, 22));
+        loop {
+            let (ratios, widths) =
+                (prefs.horizontal_pane_ratios, prefs.horizontal_pane_widths(width));
+            prefs.widen_current_pane(&ActiveSection::List, true, false, width);
+            if prefs.horizontal_pane_ratios.1 == 10 {
+                break;
+            }
+            assert_ne!(prefs.horizontal_pane_ratios, ratios, "stuck at {}", width);
+            assert!(prefs.horizontal_pane_widths(width)[0] > widths[0], "no change at {}", width);
+        }
+        let (a, b, c) = prefs.horizontal_pane_ratios;
+        assert_eq!(a + b + c, 100);
+    }
+}

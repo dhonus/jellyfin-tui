@@ -64,14 +64,8 @@ impl App {
         app_container: Rect,
         frame: &mut Frame,
     ) -> (PaneChunks, PaneChunks, PaneChunks) {
-        let outer_layout = Layout::default()
-            .direction(Direction::Horizontal)
-            .constraints(vec![
-                Constraint::Percentage(self.preferences.horizontal_pane_ratios.0),
-                Constraint::Percentage(self.preferences.horizontal_pane_ratios.1),
-                Constraint::Percentage(self.preferences.horizontal_pane_ratios.2),
-            ])
-            .split(app_container);
+        let widths = self.preferences.horizontal_pane_widths(app_container.width);
+        let outer_layout = Layout::horizontal(widths.map(Constraint::Length)).split(app_container);
 
         let left = self.render_artwork_pane(frame, outer_layout[0]);
 
