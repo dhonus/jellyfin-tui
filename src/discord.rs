@@ -3,7 +3,7 @@ use crate::tui::Song;
 use discord_rich_presence::activity::StatusDisplayType;
 use discord_rich_presence::{activity, DiscordIpc, DiscordIpcClient};
 use std::time::{Duration, Instant};
-use tokio::sync::mpsc::Receiver;
+use tokio::sync::mpsc::{Receiver, Sender};
 
 const MB_RETRY_BACKOFF: Duration = Duration::from_secs(5);
 const RECONNECT_INTERVAL: Duration = Duration::from_secs(15);
@@ -25,6 +25,34 @@ pub enum DiscordCommand {
         status_display_type: StatusDisplayType,
     },
     Stopped,
+}
+
+/// Discord presence starts only if a discord id is set in the config.
+pub fn spawn_from_config(
+    config: &serde_yaml::Value,
+) -> Option<(Sender<DiscordCommand>, tokio::time::Instant, DiscordArt, StatusDisplayType)> {
+    let discord_id = config.get("discord").and_then(|d| d.as_u64())?;
+    let art_mode = match config.get("discord_art") {
+        None => DiscordArt::MusicBrainz,
+        Some(v) if v.as_str() == Some("musicbrainz") => DiscordArt::MusicBrainz,
+        Some(v) if v.as_str() == Some("local") || v.as_bool() == Some(true) => DiscordArt::Local,
+        _ => DiscordArt::Off,
+    };
+    let display_type = config.get("discord_status").and_then(|d| d.as_str()).unwrap_or("state");
+    let status_display_type = match display_type {
+        "name" => StatusDisplayType::Name,
+        "state" => StatusDisplayType::State,
+        "details" => StatusDisplayType::Details,
+        _ => {
+            println!(" ! Invalid discord_status_display value. Defaulting to 'state'.");
+            StatusDisplayType::State
+        }
+    };
+    let (cmd_tx, cmd_rx) = tokio::sync::mpsc::channel::<DiscordCommand>(100);
+    std::thread::spawn(move || {
+        t_discord(cmd_rx, discord_id);
+    });
+    Some((cmd_tx, tokio::time::Instant::now(), art_mode, status_display_type))
 }
 
 pub fn t_discord(mut rx: Receiver<DiscordCommand>, client_id: u64) {
@@ -104,12 +132,6 @@ pub fn t_discord(mut rx: Receiver<DiscordCommand>, client_id: u64) {
                 };
 
                 let end_time = start_time + total;
-
-                // log::info!(
-                //     "Track duration: {:.2} seconds, Elapsed: {} seconds",
-                //    duration_secs,
-                //    elapsed_secs
-                //);
 
                 let state = track.artist.chars().take(128).collect::<String>();
 

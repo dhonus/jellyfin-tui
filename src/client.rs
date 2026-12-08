@@ -16,7 +16,6 @@ use dialoguer::Confirm;
 use futures_util::{SinkExt, StreamExt};
 use reqwest::header::{HeaderValue, AUTHORIZATION};
 use serde::{Deserialize, Serialize};
-use sqlx::{FromRow, Row};
 use std::error::Error;
 use std::sync::Arc;
 use std::time::Duration;
@@ -77,7 +76,6 @@ pub enum AuthError {
 
 #[derive(Debug, Clone)]
 pub struct SelectedServer {
-    // pub name: String,
     pub url: String,
     pub auth: AuthMethod,
 }
@@ -376,24 +374,6 @@ impl Client {
     }
 
     // Websocket controls
-    //
-    // pub async fn debug_current_session(&self) {
-    //     let url = format!("{}/Sessions", self.base_url);
-
-    //     match self
-    //         .http_client
-    //         .get(&url)
-    //         .header(self.authorization_header.0.as_str(), self.authorization_header.1.as_str())
-    //         .send()
-    //         .await
-    //     {
-    //         Ok(resp) => match resp.text().await {
-    //             Ok(body) => log::info!("sessions = {}", body),
-    //             Err(e) => log::error!("read failed: {}", e),
-    //         },
-    //         Err(e) => log::error!("session fetch failed: {}", e),
-    //     }
-    // }
 
     pub async fn run_remote_socket(&self) {
         loop {
@@ -432,7 +412,6 @@ impl Client {
         log::info!("remote websocket connected");
 
         self.advertise_capabilities().await;
-        // self.debug_current_session().await;
 
         let (mut ws_write, mut ws_read) = ws.split();
 
@@ -1558,7 +1537,7 @@ impl Client {
     ///
     pub async fn playing(&self, pr: &ProgressReport) -> Result<(), reqwest::Error> {
         let url = format!("{}/Sessions/Playing", self.base_url);
-        let _response = self
+        let _ = self
             .http_client
             .post(url)
             .header(self.authorization_header.0.as_str(), self.authorization_header.1.as_str())
@@ -1604,9 +1583,7 @@ impl Client {
     ///
     pub async fn report_progress(&self, pr: &ProgressReport) -> Result<(), reqwest::Error> {
         let url = format!("{}/Sessions/Playing/Progress", self.base_url);
-        // new http client, this is a pure function so we can create a new one
-        // let client = reqwest::Client::new();
-        let _response = self
+        let _ = self
             .http_client
             .post(url)
             .header(self.authorization_header.0.as_str(), self.authorization_header.1.as_str())
@@ -1728,8 +1705,6 @@ fn parse_remote_command(text: &str) -> Option<RemoteCommand> {
                 .collect();
 
             let start_index = data["StartIndex"].as_u64().unwrap_or(0) as usize;
-
-            // let play_command = data["PlayCommand"].as_str().unwrap_or("PlayNow").to_string();
 
             Some(RemoteCommand::PlayItems { ids, start_index })
         }
@@ -1895,10 +1870,6 @@ pub struct DiscographySong {
     pub album_artists: Vec<Artist>,
     #[serde(rename = "AlbumId", default)]
     pub album_id: String,
-    // #[serde(rename = "AlbumPrimaryImageTag")]
-    // album_primary_image_tag: String,
-    // #[serde(rename = "ArtistItems", default)]
-    // pub artist_items: Vec<Artist>,
     #[serde(rename = "Artists", default)]
     pub artists: Vec<String>,
     #[serde(rename = "BackdropImageTags", default)]
@@ -1907,8 +1878,6 @@ pub struct DiscographySong {
     pub channel_id: Option<String>,
     #[serde(rename = "DateCreated", default)]
     pub date_created: String,
-    // #[serde(rename = "GenreItems")]
-    // genre_items: Vec<Genre>,
     #[serde(rename = "Genres", default)]
     pub genres: Vec<String>,
     #[serde(rename = "HasLyrics", default)]
@@ -1917,16 +1886,10 @@ pub struct DiscographySong {
     pub id: String,
     #[serde(rename = "PlaylistItemId", default)]
     pub playlist_item_id: String,
-    // #[serde(rename = "ImageBlurHashes")]
-    // image_blur_hashes: ImageBlurHashes,
-    // #[serde(rename = "ImageTags")]
-    // image_tags: ImageTags,
     #[serde(rename = "IndexNumber", default = "index_default")]
     pub index_number: u64,
     #[serde(rename = "IsFolder", default)]
     pub is_folder: bool,
-    // #[serde(rename = "LocationType")]
-    // location_type: String,
     #[serde(rename = "MediaSources", default)]
     pub media_sources: Vec<MediaSource>,
     #[serde(rename = "MediaType", default)]
@@ -1935,10 +1898,6 @@ pub struct DiscographySong {
     pub name: String,
     #[serde(rename = "NormalizationGain", default)]
     pub normalization_gain: f64,
-    // #[serde(rename = "ParentBackdropImageTags")]
-    // parent_backdrop_image_tags: Vec<String>,
-    // #[serde(rename = "ParentBackdropItemId")]
-    // parent_backdrop_item_id: String,
     #[serde(rename = "ParentId", default)]
     pub parent_id: String,
     #[serde(rename = "ParentIndexNumber", default = "index_default")]
@@ -1951,8 +1910,6 @@ pub struct DiscographySong {
     pub run_time_ticks: u64,
     #[serde(rename = "ServerId", default)]
     pub server_id: String,
-    // #[serde(rename = "Type")]
-    // type_: String,
     #[serde(rename = "UserData", default)]
     pub user_data: DiscographySongUserData,
     #[serde(
@@ -2010,67 +1967,6 @@ pub(crate) fn ser_musicbrainz_album_id<S: serde::Serializer>(
         map.serialize_entry("MusicBrainzAlbum", id)?;
     }
     map.end()
-}
-
-impl<'r> FromRow<'r, sqlx::sqlite::SqliteRow> for DiscographySong {
-    fn from_row(row: &sqlx::sqlite::SqliteRow) -> Result<Self, sqlx::Error> {
-        Ok(Self {
-            id: row.get("id"),
-            album: row.get("album"),
-            album_artist: row.get("album_artist"),
-            album_id: row.get("album_id"),
-            date_created: row.get("date_created"),
-            media_type: row.get("media_type"),
-            name: row.get("name"),
-            parent_id: row.get("parent_id"),
-            premiere_date: row.get("premiere_date"),
-            server_id: row.get("server_id"),
-
-            // Deserialize JSON fields, using `unwrap_or_default()` to avoid panics
-            album_artists: serde_json::from_str(row.get::<&str, _>("album_artists"))
-                .unwrap_or_default(),
-            artists: serde_json::from_str(row.get::<&str, _>("artists")).unwrap_or_default(),
-            backdrop_image_tags: serde_json::from_str(row.get::<&str, _>("backdrop_image_tags"))
-                .unwrap_or_default(),
-            genres: serde_json::from_str(row.get::<&str, _>("genres")).unwrap_or_default(),
-            media_sources: serde_json::from_str(row.get::<&str, _>("media_sources"))
-                .unwrap_or_default(),
-
-            // Handle JSON user_data with a default fallback
-            user_data: serde_json::from_str(row.get::<&str, _>("user_data")).unwrap_or_else(|_| {
-                DiscographySongUserData {
-                    playback_position_ticks: 0,
-                    play_count: 0,
-                    is_favorite: false,
-                    played: false,
-                    key: "".to_string(),
-                }
-            }),
-
-            // Handle `Option<String>` safely
-            channel_id: row.try_get("channel_id").ok(),
-
-            // Convert integer values to booleans
-            has_lyrics: row.get::<i32, _>("has_lyrics") != 0,
-            is_folder: row.get::<i32, _>("is_folder") != 0,
-
-            // Numeric fields
-            index_number: row.get("index_number"),
-            parent_index_number: row.get("parent_index_number"),
-            normalization_gain: row.get("normalization_gain"),
-            production_year: row.get("production_year"),
-            run_time_ticks: row.get("run_time_ticks"),
-            playlist_item_id: row.get("playlist_item_id"),
-
-            // Deserialize JSON for download_status
-            download_status: serde_json::from_str(row.get::<&str, _>("download_status"))
-                .unwrap_or(DownloadStatus::NotDownloaded),
-            disliked: row.get::<i32, _>("disliked") != 0,
-            musicbrainz_album_id: None,
-            playlist_position: 0,
-            appears_on: false,
-        })
-    }
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -2163,24 +2059,10 @@ pub struct ProgressReport {
     pub playback_order: String, //  Enum: "Default" "Shuffle"
     #[serde(rename = "RepeatMode")] //  Enum: "RepeatNone" "RepeatAll" "RepeatOne"
     pub repeat_mode: String,
-    // #[serde(rename = "ShuffleMode")]
-    // shuffle_mode: String,
-    // #[serde(rename = "MaxStreamingBitrate")]
-    // max_streaming_bitrate: u64,
     #[serde(rename = "PositionTicks")]
     pub position_ticks: u64,
     #[serde(rename = "PlaybackStartTimeTicks")]
     pub playback_start_time_ticks: u64,
-    // #[serde(rename = "PlaybackRate")]
-    // playback_rate: u64,
-    // #[serde(rename = "SecondarySubtitleStreamIndex")]
-    // secondary_subtitle_stream_index: i64,
-    // #[serde(rename = "PlayMethod")]
-    // play_method: String,
-    // #[serde(rename = "PlaySessionId")]
-    // pub play_session_id: String,
-    // #[serde(rename = "PlaylistItemId")]
-    // pub playlist_item_id: String,
     #[serde(rename = "MediaSourceId")]
     pub media_source_id: String,
     #[serde(rename = "CanSeek")]
@@ -2226,8 +2108,6 @@ pub struct Album {
     pub id: String,
     #[serde(rename = "AlbumArtists", default)]
     pub album_artists: Vec<Artist>,
-    // #[serde(rename = "ArtistItems", default)]
-    // pub artist_items: Vec<Artist>,
     #[serde(rename = "UserData", default)]
     pub user_data: UserData,
     #[serde(rename = "DateCreated", default)]
@@ -2257,10 +2137,6 @@ impl Searchable for Album {
 pub struct Playlists {
     #[serde(rename = "Items")]
     pub items: Vec<Playlist>,
-    // #[serde(rename = "TotalRecordCount")]
-    // pub total_record_count: u64,
-    // #[serde(rename = "StartIndex")]
-    // pub start_index: u64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
@@ -2306,22 +2182,12 @@ impl Searchable for Playlist {
 pub struct ScheduledTask {
     #[serde(rename = "Name")]
     pub name: String,
-    // #[serde(rename = "State")]
-    // pub state: String,
     #[serde(rename = "Id")]
     pub id: String,
-    // #[serde(rename = "LastExecutionResult")]
-    // pub last_execution_result: LastExecutionResult,
-    // #[serde(rename = "Triggers")]
-    // pub triggers: Vec<Trigger>,
     #[serde(rename = "Description")]
     pub description: String,
     #[serde(rename = "Category")]
     pub category: String,
-    // #[serde(rename = "IsHidden")]
-    // pub is_hidden: bool,
-    // #[serde(rename = "Key")]
-    // pub key: String,
 }
 
 #[derive(Deserialize)]
@@ -2330,7 +2196,6 @@ struct QuickConnectState {
     authenticated: bool,
     secret: String,
     code: String,
-    // user_id: Option<String>,
 }
 
 #[derive(Deserialize)]

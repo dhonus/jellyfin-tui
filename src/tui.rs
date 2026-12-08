@@ -11,21 +11,20 @@ use crate::album_groups::{self, AlbumView};
 use crate::client::{
     Album, Artist, AuthError, AuthMethod, Client, DiscographySong, LibraryView, Lyric,
     NetworkQuality, Playlist, ProgressReport, ProgressReportInternal, QueueItem, RemoteCommand,
-    TempDiscographyAlbum, Transcoding,
+    Transcoding,
 };
 use crate::config::{AlbumColumn, LyricsVisibility};
 use crate::database;
 use crate::database::database::{
-    Command, DownloadCommand, DownloadItem, JellyfinCommand, Status, UpdateCommand, UpdateStage,
+    Command, DownloadItem, JellyfinCommand, Status, UpdateCommand, UpdateStage,
 };
 use crate::database::extension::{
     get_album_tracks, get_albums_with_tracks, get_all_albums, get_all_artists, get_all_playlists,
     get_artists_with_tracks, get_discography, get_libraries, get_lyrics, get_playlist_tracks,
     get_playlists_with_tracks,
 };
-use crate::discography::DiscographyView;
 use crate::help::{build_tab_labels, render_help_modal};
-use crate::helpers::{AlbumCollapseMode, AsyncLoad, LogErr, Preferences, State, Symbols};
+use crate::helpers::{AsyncLoad, LogErr, Preferences, State, Symbols};
 use crate::keyboard::{try_load_keymap, Action, ActiveSection, ActiveTab, Selectable};
 use crate::mpv::MpvHandle;
 use crate::popup::PopupState;
@@ -44,7 +43,6 @@ pub fn clear_terminal(terminal: &mut Tui) -> std::io::Result<()> {
     terminal.resize(size.into())
 }
 
-use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
 use sqlx::{Pool, Sqlite};
@@ -78,11 +76,10 @@ use crokey::{Combiner, KeyCombination};
 use dialoguer::Select;
 use discord_rich_presence::activity::StatusDisplayType;
 use indexmap::IndexMap;
+use std::env;
 use std::sync::atomic::Ordering;
-use std::{env, thread};
 use tokio::time::Instant;
 
-const SLEEP_TIMER_FADE_SECS: f64 = 20.0;
 const LIBRARY_CHANGE_QUIET_SECS: u64 = 10;
 const LIBRARY_SYNC_COOLDOWN_SECS: u64 = 5 * 60;
 /// One step of the auto colour fade (~60 fps).
@@ -168,7 +165,6 @@ pub struct Song {
     pub album_id: String,
     #[serde(default)]
     pub musicbrainz_album_id: Option<String>,
-    // pub parent_id: String,
     pub production_year: u64,
     #[serde(default)]
     pub index_number: u64,
@@ -278,7 +274,7 @@ pub struct App {
     pub keymap_error: Option<String>,
     pub combiner: Combiner,
     tab_labels: [String; 4],
-    config_watcher: crate::themes::theme::ConfigWatcher,
+    config_watcher: crate::config::ConfigWatcher,
     pub auto_color: bool, // grab color from cover art (coolest feature ever omg)
     pub border_type: BorderType,
 
@@ -325,12 +321,12 @@ pub struct App {
     pub cover_art_source: Option<image::DynamicImage>,
     /// The cell box `cover_art` was cropped for. `None` means uncropped.
     pub cover_art_fitted: Option<(u16, u16)>,
-    cover_art_dir: String,
+    pub(crate) cover_art_dir: String,
     pub picker: Option<Picker>,
     /// What the terminal answered at startup; `picker` is this plus the theme's background.
-    terminal_picker: Option<Picker>,
-    probed_cell_size: Option<(u16, u16)>,
-    resized_picker: Option<Picker>,
+    pub(crate) terminal_picker: Option<Picker>,
+    pub(crate) probed_cell_size: Option<(u16, u16)>,
+    pub(crate) resized_picker: Option<Picker>,
 
     pub paused: bool,
     pub stopped: bool,
@@ -449,7 +445,7 @@ impl App {
         });
 
         let config_watcher =
-            crate::themes::theme::ConfigWatcher::new(config_path, Duration::from_millis(300));
+            crate::config::ConfigWatcher::new(config_path, Duration::from_millis(300));
 
         // `apply_config` below is what actually installs the keymap, but a broken one is fatal and
         // this is the last moment we can say so without having logged in, opened the database and
@@ -539,37 +535,7 @@ impl App {
             println!(" ! The `always_show_lyrics` config option has been moved to lyrics: 'MODE'. The available modes are: 'always', 'never', 'auto'.");
         }
 
-        // discord presence starts only if a discord id is set in the config
-        let discord = if let Some(discord_id) = config.get("discord").and_then(|d| d.as_u64()) {
-            let art_mode = match config.get("discord_art") {
-                None => crate::discord::DiscordArt::MusicBrainz,
-                Some(v) if v.as_str() == Some("musicbrainz") => {
-                    crate::discord::DiscordArt::MusicBrainz
-                }
-                Some(v) if v.as_str() == Some("local") || v.as_bool() == Some(true) => {
-                    crate::discord::DiscordArt::Local
-                }
-                _ => crate::discord::DiscordArt::Off,
-            };
-            let display_type =
-                config.get("discord_status").and_then(|d| d.as_str()).unwrap_or("state");
-            let status_display_type = match display_type {
-                "name" => StatusDisplayType::Name,
-                "state" => StatusDisplayType::State,
-                "details" => StatusDisplayType::Details,
-                _ => {
-                    println!(" ! Invalid discord_status_display value. Defaulting to 'state'.");
-                    StatusDisplayType::State
-                }
-            };
-            let (cmd_tx, cmd_rx) = mpsc::channel::<crate::discord::DiscordCommand>(100);
-            thread::spawn(move || {
-                crate::discord::t_discord(cmd_rx, discord_id);
-            });
-            Some((cmd_tx, Instant::now(), art_mode, status_display_type))
-        } else {
-            None
-        };
+        let discord = crate::discord::spawn_from_config(&config);
 
         // every field below that comes from config.yaml is a placeholder: `apply_config` at the
         // end of this function fills them in, the same call the file watcher makes on every save
@@ -974,93 +940,26 @@ impl App {
             })
             .collect::<Vec<(String, String, String, String)>>();
 
-        match available.len() {
-            0 => {
-                println!(" ! There are no offline databases available.");
-                std::process::exit(1);
-            }
-            _ => {
-                let choices: Vec<String> = available
-                    .iter()
-                    .map(|(name, url, _, _)| format!("{} ({})", name, url))
-                    .collect();
-
-                let selection = Select::with_theme(&DialogTheme::default())
-                    .with_prompt("The following servers are available offline. Select one to use:")
-                    .default(0)
-                    .items(&choices)
-                    .interact()
-                    .unwrap();
-
-                let (_, _, db_path, server_id) = &available[selection];
-                (
-                    db_directory.join(db_path).to_string_lossy().into_owned(),
-                    server_id.to_string().replace(".db", ""),
-                )
-            }
+        if available.is_empty() {
+            println!(" ! There are no offline databases available.");
+            std::process::exit(1);
         }
-    }
 
-    /// Set `picker` from the config and theme. The terminal is queried once at startup, art on
-    /// or off: after that crossterm is reading stdin, and a query's replies would land in the
-    /// event stream and on screen.
-    pub(crate) fn sync_picker(&mut self) {
-        let art = self.config.get("art").and_then(|a| a.as_bool()).unwrap_or(true);
-        if !art {
-            self.picker = None;
-            return;
-        }
-        let mut picker = self
-            .resized_picker
-            .as_ref()
-            .or(self.terminal_picker.as_ref())
-            .cloned()
-            .unwrap_or_else(Picker::halfblocks);
-        if let Some(Color::Rgb(r, g, b)) = self.theme.resolve_opt(&self.theme.background) {
-            picker.set_background_color(Some(image::Rgba([r, g, b, 255])));
-        }
-        self.picker = Some(picker);
-    }
+        let choices: Vec<String> =
+            available.iter().map(|(name, url, _, _)| format!("{} ({})", name, url)).collect();
 
-    fn is_iterm2() -> bool {
-        let has = |var: &str| std::env::var(var).is_ok_and(|v| v.contains("iTerm"));
-        has("TERM_PROGRAM") || has("LC_TERMINAL")
-    }
+        let selection = Select::with_theme(&DialogTheme::default())
+            .with_prompt("The following servers are available offline. Select one to use:")
+            .default(0)
+            .items(&choices)
+            .interact()
+            .unwrap();
 
-    fn window_cell_size() -> Option<(u16, u16)> {
-        let size = crossterm::terminal::window_size().ok()?;
-        if size.width == 0 || size.height == 0 || size.columns == 0 || size.rows == 0 {
-            return None;
-        }
-        Some((size.width / size.columns, size.height / size.rows))
-    }
-
-    /// Follow a font size change (zoom) without querying the terminal: the cell size comes from
-    /// the window's pixel size, which the kernel reports.
-    pub(crate) fn refresh_picker_font_size(&mut self) {
-        let Some(probed) = self.terminal_picker.as_ref() else {
-            return;
-        };
-        let Some(cell) = Self::window_cell_size() else {
-            return;
-        };
-        if Some(cell) == self.probed_cell_size {
-            if self.resized_picker.take().is_some() {
-                self.sync_picker();
-            }
-            return;
-        }
-        if let Some(current) = self.resized_picker.as_ref().map(|p| p.font_size()) {
-            if (current.width, current.height) == cell {
-                return;
-            }
-        }
-        // deprecated in favour of the query, which is exactly what can't run here
-        #[allow(deprecated)]
-        let mut picker = Picker::from_fontsize(cell.into());
-        picker.set_protocol_type(probed.protocol_type());
-        self.resized_picker = Some(picker);
-        self.sync_picker();
+        let (_, _, db_path, server_id) = &available[selection];
+        (
+            db_directory.join(db_path).to_string_lossy().into_owned(),
+            server_id.to_string().replace(".db", ""),
+        )
     }
 
     pub async fn init_library(
@@ -1387,359 +1286,6 @@ impl App {
         self.reposition_cursor(&artist_id, Selectable::Artist);
         self.reposition_cursor(&album_id, Selectable::Album);
         self.reposition_cursor(&track_id, Selectable::Track);
-    }
-
-    /// This will regroup the tracks into albums and assign to self.tracks
-    pub fn group_tracks_into_albums(
-        &mut self,
-        mut tracks: Vec<DiscographySong>,
-        album_order: Option<Vec<String>>,
-    ) {
-        tracks.retain(|s| !s.is_album_header());
-        if tracks.is_empty() {
-            return;
-        }
-
-        let track_id = self.get_id_of_selected(&self.tracks, Selectable::Track);
-
-        // first we sort the songs by album
-        tracks.sort_by(|a, b| a.album_id.cmp(&b.album_id));
-
-        // group the songs by album
-        let mut albums: Vec<TempDiscographyAlbum> = vec![];
-        let mut current_album = TempDiscographyAlbum { songs: vec![], id: "".to_string() };
-
-        for mut song in tracks {
-            // you wouldn't believe the kind of things i have to deal with
-            song.name.retain(|c| c != '\t' && c != '\n');
-            song.name = song.name.trim().to_string();
-
-            if current_album.id.is_empty() {
-                current_album.id = song.album_id.clone();
-            }
-
-            // push songs until we find a different album
-            if current_album.songs.is_empty() {
-                current_album.songs.push(song);
-                continue;
-            }
-            if current_album.songs[0].album_id == song.album_id {
-                current_album.songs.push(song);
-                continue;
-            }
-            albums.push(current_album);
-            current_album = TempDiscographyAlbum { id: song.album_id.clone(), songs: vec![song] };
-        }
-        albums.push(current_album);
-
-        // sort the songs within each album by indexnumber
-        for album in albums.iter_mut() {
-            album.songs.sort_by_key(|a| a.index_number);
-        }
-
-        if self.preferences.tracks_sort == Sort::Random {
-            if let Some(order) = album_order {
-                let order_map: HashMap<&str, usize> =
-                    order.iter().enumerate().map(|(i, id)| (id.as_str(), i)).collect();
-                let fallback = order_map.len();
-                albums.sort_by(|a, b| {
-                    let ai = order_map.get(a.id.as_str()).copied().unwrap_or(fallback);
-                    let bi = order_map.get(b.id.as_str()).copied().unwrap_or(fallback);
-                    ai.cmp(&bi)
-                });
-            } else {
-                let mut rng = rand::rng();
-                albums.shuffle(&mut rng);
-            }
-        } else {
-            // (year, full release date) so same-year albums keep their release order
-            let release = |album: &TempDiscographyAlbum| -> (u64, String) {
-                let original = self.original_albums.iter().find(|a| a.id == album.id);
-                let year = Some(album.songs[0].production_year)
-                    .filter(|&y| y > 0)
-                    .or_else(|| original.map(|a| a.production_year).filter(|&y| y > 0))
-                    .or_else(|| album.songs.iter().map(|s| s.production_year).find(|&y| y > 0))
-                    .unwrap_or(0);
-                let date = original
-                    .map(|a| a.premiere_date.clone())
-                    .filter(|d| !d.is_empty())
-                    .or_else(|| {
-                        album
-                            .songs
-                            .iter()
-                            .map(|s| &s.premiere_date)
-                            .find(|d| !d.is_empty())
-                            .cloned()
-                    })
-                    .unwrap_or_default();
-                (year, date)
-            };
-
-            // presort by name to have a consistent order when the release date is the same
-            albums.sort_by_cached_key(|a| text::fold(&a.songs[0].album));
-            albums.sort_by_cached_key(|a| std::cmp::Reverse(release(a)));
-
-            match self.preferences.tracks_sort {
-                Sort::Ascending => {
-                    albums.reverse();
-                }
-                Sort::Descending => {
-                    // default
-                }
-                Sort::Random => {
-                    let mut rng = rand::rng();
-                    albums.shuffle(&mut rng);
-                }
-                Sort::Title => {
-                    albums.sort_by_cached_key(|a| text::fold(&a.songs[0].album));
-                }
-                Sort::TitleDesc => {
-                    albums.sort_by_cached_key(|a| std::cmp::Reverse(text::fold(&a.songs[0].album)));
-                }
-                Sort::Duration => {
-                    albums.sort_by_key(|al| al.songs.iter().map(|s| s.run_time_ticks).sum::<u64>());
-                }
-                Sort::DurationDesc => {
-                    albums.sort_by_key(|al| {
-                        std::cmp::Reverse(al.songs.iter().map(|s| s.run_time_ticks).sum::<u64>())
-                    });
-                }
-                Sort::DateCreated => {
-                    albums.sort_by(|a, b| {
-                        let parse =
-                            |s: &str| NaiveDate::parse_from_str(s, "%Y-%m-%dT%H:%M:%S.%fZ").ok();
-                        let amax = a.songs.iter().filter_map(|s| parse(&s.date_created)).max();
-                        let bmax = b.songs.iter().filter_map(|s| parse(&s.date_created)).max();
-                        match (amax, bmax) {
-                            (Some(ad), Some(bd)) => bd.cmp(&ad),
-                            (Some(_), None) => std::cmp::Ordering::Less,
-                            (None, Some(_)) => std::cmp::Ordering::Greater,
-                            (None, None) => std::cmp::Ordering::Equal,
-                        }
-                    });
-                }
-                Sort::DateCreatedInverse => {
-                    albums.sort_by(|a, b| {
-                        let parse =
-                            |s: &str| NaiveDate::parse_from_str(s, "%Y-%m-%dT%H:%M:%S.%fZ").ok();
-                        let amin = a.songs.iter().filter_map(|s| parse(&s.date_created)).min();
-                        let bmin = b.songs.iter().filter_map(|s| parse(&s.date_created)).min();
-                        match (amin, bmin) {
-                            (Some(ad), Some(bd)) => ad.cmp(&bd),
-                            (Some(_), None) => std::cmp::Ordering::Less,
-                            (None, Some(_)) => std::cmp::Ordering::Greater,
-                            (None, None) => std::cmp::Ordering::Equal,
-                        }
-                    });
-                }
-                _ => {}
-            }
-        }
-
-        let artist = &self.state.current_artist;
-        let is_own = |album: &TempDiscographyAlbum| {
-            album
-                .songs
-                .iter()
-                .any(|s| s.album_artists.iter().any(|a| a.id == artist.id || a.name == artist.name))
-        };
-        let own: Vec<bool> = albums.iter().map(is_own).collect();
-        // nothing to separate if the artist owns none (or all) of them
-        let separate = own.contains(&true) && own.contains(&false);
-        let mut albums: Vec<(TempDiscographyAlbum, bool)> =
-            albums.into_iter().zip(own.into_iter().map(|o| separate && !o)).collect();
-        albums.sort_by_key(|(_, appears_on)| *appears_on);
-
-        // sort over parent_index_number to separate into separate disks
-        for (album, _) in albums.iter_mut() {
-            album.songs.sort_by_key(|a| a.parent_index_number);
-        }
-
-        // now we flatten the albums back into a list of songs
-        let mut songs: Vec<DiscographySong> = vec![];
-        for (album, appears_on) in albums.into_iter() {
-            if album.songs.is_empty() {
-                continue;
-            }
-
-            // push a dummy song with the album name
-            let mut album_song = album.songs[0].clone();
-            // let name be Artist - Album - Year
-            album_song.name =
-                album.songs.iter().map(|s| s.album.clone()).next().unwrap_or_default();
-            album_song.id = format!("{}{}", crate::discography::ALBUM_HEADER_PREFIX, album.id);
-            album_song.album_artists = album.songs[0].album_artists.clone();
-            album_song.album_id = "".to_string();
-            album_song.album_artists = vec![];
-            album_song.appears_on = appears_on;
-            album_song.run_time_ticks = 0;
-            album_song.user_data.is_favorite =
-                self.original_albums.iter().any(|a| a.id == album.id && a.user_data.is_favorite);
-            for song in album.songs.iter() {
-                album_song.run_time_ticks += song.run_time_ticks;
-            }
-            if album_song.production_year == 0 {
-                album_song.production_year = self
-                    .original_albums
-                    .iter()
-                    .find(|a| a.id == album.id)
-                    .map(|a| a.production_year)
-                    .filter(|&y| y > 0)
-                    .or_else(|| album.songs.iter().map(|s| s.production_year).find(|&y| y > 0))
-                    .unwrap_or(0);
-            }
-            songs.push(album_song);
-
-            for song in album.songs {
-                songs.push(song);
-            }
-        }
-
-        self.tracks = songs;
-        self.reposition_cursor(&track_id, Selectable::Track);
-    }
-
-    /// Derived fresh every call rather than cached — one pass over `self.tracks`, and a stale
-    /// row/model mapping is exactly the bug this type exists to prevent.
-    pub fn track_view(&self) -> DiscographyView {
-        DiscographyView::build(&self.tracks, &self.state.tracks_search_term, &self.collapsed_albums)
-    }
-
-    /// Takes a view row, not an index into `self.tracks` — convert with `DiscographyView::row_of`.
-    pub fn select_track_row(&mut self, row: usize) {
-        let view = self.track_view();
-        if view.is_empty() {
-            return;
-        }
-        let row = row.min(view.len() - 1);
-        self.state.selected_track.select(Some(row));
-        self.state.tracks_scroll_state =
-            self.state.tracks_scroll_state.content_length(view.len()).position(row);
-    }
-
-    /// Put the cursor on `id`, expanding its album if hidden. Every "jump to this track" entry
-    /// point goes through here so the expand-and-defer dance lives in one place.
-    pub fn reveal_track(&mut self, id: &str) {
-        if id.is_empty() {
-            return;
-        }
-        // headers are always visible, so targeting one must not expand its album
-        if let Some(album_id) = self
-            .tracks
-            .iter()
-            .find(|t| t.id == id)
-            .filter(|t| !t.is_album_header())
-            .map(|t| t.album_id.clone())
-        {
-            self.collapsed_albums.remove(&album_id);
-        }
-        let view = self.track_view();
-        if let Some(row) = view.row_of_id(&self.tracks, id) {
-            self.select_track_row(row);
-        } else if self.discography_load.loading {
-            // nothing to land on yet, replay once the fetch returns
-            self.pending_reveal = Some(PendingReveal::Track(id.to_string()));
-        }
-    }
-
-    /// First track of `album_id`, with the same deferral as `reveal_track`.
-    pub fn reveal_album(&mut self, album_id: &str) {
-        if album_id.is_empty() {
-            return;
-        }
-        match crate::discography::album_tracks(&self.tracks, album_id).first().map(|t| t.id.clone())
-        {
-            Some(id) => self.reveal_track(&id),
-            None if self.discography_load.loading => {
-                self.pending_reveal = Some(PendingReveal::Album(album_id.to_string()));
-            }
-            None => {}
-        }
-    }
-
-    fn discography_album_ids(&self) -> Vec<String> {
-        self.tracks.iter().filter_map(|t| t.header_album_id().map(String::from)).collect()
-    }
-
-    pub fn apply_default_collapse(&mut self) {
-        let album_ids = self.discography_album_ids();
-        self.collapsed_albums = match self.preferences.album_collapse_mode {
-            AlbumCollapseMode::Expanded => HashSet::new(),
-            AlbumCollapseMode::Collapsed => album_ids.into_iter().collect(),
-            AlbumCollapseMode::Auto => {
-                if album_ids.len() > self.preferences.album_collapse_cutoff {
-                    album_ids.into_iter().collect()
-                } else {
-                    HashSet::new()
-                }
-            }
-        };
-    }
-
-    /// Collapse or expand the album the cursor is in. Lands on the header either way, so the row
-    /// under the cursor keeps its identity as tracks appear and disappear beneath it.
-    pub fn toggle_collapse_album(&mut self) {
-        if self.state.active_tab != ActiveTab::Library
-            || self.state.active_section != ActiveSection::Tracks
-        {
-            return;
-        }
-        let row = self.state.selected_track.selected().unwrap_or(0);
-        let view = self.track_view();
-        let Some((_, album_id)) = view.header_at_or_above(&self.tracks, row) else {
-            return;
-        };
-
-        if !self.collapsed_albums.remove(&album_id) {
-            self.collapsed_albums.insert(album_id.clone());
-        }
-
-        let header_id = format!("{}{}", crate::discography::ALBUM_HEADER_PREFIX, album_id);
-        let view = self.track_view();
-        if let Some(header_row) = view.row_of_id(&self.tracks, &header_id) {
-            self.select_track_row(header_row);
-        }
-        self.dirty = true;
-    }
-
-    /// Collapse every album, or expand them all if they already are.
-    pub fn toggle_all_albums_collapse(&mut self) {
-        if self.state.active_tab != ActiveTab::Library
-            || self.state.active_section != ActiveSection::Tracks
-        {
-            return;
-        }
-        let album_ids = self.discography_album_ids();
-        if album_ids.is_empty() {
-            return;
-        }
-
-        // keep the cursor on the same screen row so the list doesn't appear to jump
-        let row = self.state.selected_track.selected().unwrap_or(0);
-        let screen_row = row.saturating_sub(self.state.selected_track.offset());
-        let view = self.track_view();
-        let anchor = view.track(&self.tracks, row);
-        // a track about to be collapsed away falls back to its album header
-        let anchor_id = anchor.map(|t| t.id.clone()).unwrap_or_default();
-        let anchor_header_id = anchor
-            .filter(|t| !t.is_album_header())
-            .map(|t| format!("{}{}", crate::discography::ALBUM_HEADER_PREFIX, t.album_id));
-
-        if album_ids.iter().all(|id| self.collapsed_albums.contains(id)) {
-            self.collapsed_albums.clear();
-        } else {
-            self.collapsed_albums = album_ids.into_iter().collect();
-        }
-
-        let view = self.track_view();
-        let target = view
-            .row_of_id(&self.tracks, &anchor_id)
-            .or_else(|| anchor_header_id.and_then(|id| view.row_of_id(&self.tracks, &id)));
-        if let Some(target) = target {
-            self.select_track_row(target);
-            *self.state.selected_track.offset_mut() = target.saturating_sub(screen_row);
-        }
-        self.dirty = true;
     }
 
     pub async fn run(&mut self) -> std::result::Result<(), Box<dyn std::error::Error>> {
@@ -2259,56 +1805,6 @@ impl App {
         Ok(())
     }
 
-    async fn handle_sleep_timer(&mut self) {
-        let Some(timer) = self.sleep_timer else {
-            return;
-        };
-
-        match timer {
-            SleepTimer::At(deadline) => {
-                let now = Instant::now();
-
-                if now >= deadline {
-                    self.pause().await;
-
-                    if let Some(base) = self.sleep_timer_original_volume.take() {
-                        self.mpv_handle.set_volume(base).await;
-                        self.state.current_playback_state.volume = base;
-                    }
-
-                    self.sleep_timer = None;
-                    return;
-                }
-
-                let remaining = deadline.saturating_duration_since(now).as_secs_f64();
-
-                if remaining <= SLEEP_TIMER_FADE_SECS {
-                    let base = *self
-                        .sleep_timer_original_volume
-                        .get_or_insert(self.state.current_playback_state.volume);
-
-                    let factor = (remaining / SLEEP_TIMER_FADE_SECS).clamp(0.0, 1.0);
-                    let volume = (base as f64 * factor).round() as i64;
-
-                    self.mpv_handle.set_volume(volume).await;
-                    self.state.current_playback_state.volume = volume;
-                }
-            }
-
-            SleepTimer::EndOfTrack => {}
-        }
-    }
-
-    pub fn sleep_timer_is_fading(&self) -> bool {
-        match self.sleep_timer {
-            Some(SleepTimer::At(deadline)) => {
-                deadline.saturating_duration_since(Instant::now()).as_secs_f64()
-                    <= SLEEP_TIMER_FADE_SECS
-            }
-            _ => false,
-        }
-    }
-
     fn handle_state_autosave(&mut self) {
         if self.last_state_saved.elapsed() < Duration::from_secs(10) {
             return;
@@ -2402,67 +1898,6 @@ impl App {
             };
             self.state.active_section = fallback;
         }
-    }
-
-    /// song - the current song
-    /// force - whether to force update the cover art
-    /// second_attempt - whether this was called after attempting to fetch the cover art in the background
-    pub async fn update_cover_art(&mut self, song: &Song, force: bool, second_attempt: bool) {
-        // When track_based_art is on, each track has its own art, so compare by song ID.
-        // Otherwise, all tracks in an album share art, so comparing by album ID avoids
-        // redundant reloads when consecutive tracks are from the same album.
-        let cover_art_id =
-            if self.preferences.track_based_art { song.id.clone() } else { song.album_id.clone() };
-        if force || self.previous_song_parent_id != cover_art_id || self.cover_art.is_none() {
-            self.previous_song_parent_id = cover_art_id;
-
-            match self.get_cover_art(song, second_attempt).await {
-                Ok(cover_image) => {
-                    let p = format!("{}/{}", self.cover_art_dir, cover_image);
-
-                    if let Ok(reader) = image::ImageReader::open(&p) {
-                        if let Ok(img) = reader.decode() {
-                            if let Some(picker) = &mut self.picker {
-                                let image_fit_state = picker.new_resize_protocol(img.clone());
-                                self.cover_art = Some(image_fit_state);
-                                self.cover_art_path = p.clone();
-                                self.cover_art_source = Some(img);
-                                self.cover_art_fitted = None;
-                            }
-                            self.grab_primary_color(&p);
-                        } else {
-                            let fallback = self.theme.resolve(&self.theme.accent);
-                            self.theme.set_primary_color(fallback);
-                            Self::write_accent_color_file(fallback);
-                        }
-                    } else {
-                        let fallback = self.theme.resolve(&self.theme.accent);
-                        self.theme.set_primary_color(fallback);
-                        Self::write_accent_color_file(fallback);
-                    }
-                }
-                Err(_) => {
-                    if second_attempt {
-                        self.clear_cover_art();
-                        let fallback = self.theme.resolve(&self.theme.accent);
-                        self.theme.set_primary_color(fallback);
-                        Self::write_accent_color_file(fallback);
-                    }
-                }
-            }
-        }
-    }
-
-    // called on terminal size change to fit the cover art again
-    pub async fn refresh_cover_art(&mut self) {
-        if self.cover_art_source.is_none() {
-            if let Ok(reader) = image::ImageReader::open(&self.cover_art_path) {
-                if let Ok(img) = reader.decode() {
-                    self.cover_art_source = Some(img);
-                }
-            }
-        }
-        self.reset_cover_fit();
     }
 
     pub fn set_window_title(&self, song: Option<&Song>) -> std::io::Result<()> {
@@ -2669,43 +2104,24 @@ impl App {
 
         if self.zen_mode {
             self.render_zen(frame);
-            self.render_notification(frame.area(), frame.buffer_mut());
-            if self.show_help {
-                render_help_modal(
-                    frame,
-                    frame.area(),
-                    &self.keymap,
-                    &self.keymap_error,
-                    &mut self.state.help_scroll_state,
-                    self.border_type,
-                    &self.theme,
-                    &self.help_search,
-                    self.help_searching,
-                );
-            }
-            return;
-        }
+        } else {
+            let app_container = Layout::default()
+                .direction(Direction::Vertical)
+                .constraints(vec![Constraint::Min(1), Constraint::Percentage(100)])
+                .split(frame.area());
 
-        let app_container = Layout::default()
-            .direction(Direction::Vertical)
-            .constraints(vec![Constraint::Min(1), Constraint::Percentage(100)])
-            .split(frame.area());
+            self.render_tabs(app_container[0], frame.buffer_mut());
 
-        // render tabs
-        self.render_tabs(app_container[0], frame.buffer_mut());
-
-        match self.state.active_tab {
-            ActiveTab::Library => {
-                self.render_home(app_container[1], frame);
-            }
-            ActiveTab::Albums => {
-                self.render_home(app_container[1], frame);
-            }
-            ActiveTab::Playlists => {
-                self.render_playlists(app_container[1], frame);
-            }
-            ActiveTab::Search => {
-                self.render_search(app_container[1], frame);
+            match self.state.active_tab {
+                ActiveTab::Library | ActiveTab::Albums => {
+                    self.render_home(app_container[1], frame);
+                }
+                ActiveTab::Playlists => {
+                    self.render_playlists(app_container[1], frame);
+                }
+                ActiveTab::Search => {
+                    self.render_search(app_container[1], frame);
+                }
             }
         }
         self.render_notification(frame.area(), frame.buffer_mut());
@@ -3169,11 +2585,8 @@ impl App {
         self.album_tracks = vec![];
 
         // self.albums may be narrowed to a genre / year
-        let album = match self.original_albums.iter().find(|a| a.id == *album_id).cloned() {
-            Some(album) => album,
-            None => {
-                return;
-            }
+        let Some(album) = self.original_albums.iter().find(|a| a.id == *album_id).cloned() else {
+            return;
         };
         // set up front so the loading header shows the album name
         self.state.current_album = album.clone();
@@ -3217,9 +2630,9 @@ impl App {
         }
     }
 
-    pub async fn playlist(&mut self, album_id: &String, limit: Option<usize>) {
+    pub async fn playlist(&mut self, playlist_id: &String, limit: Option<usize>) {
         // already open (or loading)? just take focus (see discography for the why)
-        if album_id == &self.state.current_playlist.id
+        if playlist_id == &self.state.current_playlist.id
             && (!self.playlist_tracks.is_empty() || self.playlist_load.loading)
         {
             self.state.active_section = ActiveSection::Tracks;
@@ -3230,11 +2643,8 @@ impl App {
         self.playlist_stale = false;
         let generation = self.playlist_load.begin();
 
-        let playlist = match self.playlists.iter().find(|a| a.id == *album_id).cloned() {
-            Some(playlist) => playlist,
-            None => {
-                return;
-            }
+        let Some(playlist) = self.playlists.iter().find(|a| a.id == *playlist_id).cloned() else {
+            return;
         };
         self.playlist_tracks = vec![];
         // set up front so the loading header shows the playlist name
@@ -3278,232 +2688,6 @@ impl App {
             .await
             .log_dbg("queue playlist update");
     }
-    async fn get_cover_art(
-        &mut self,
-        song: &Song,
-        second_attempt: bool,
-    ) -> std::result::Result<String, Box<dyn std::error::Error>> {
-        if song.album_id.is_empty() {
-            return Err(Box::new(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "Album ID is empty",
-            )));
-        }
-        let cover_dir = PathBuf::from(&self.cover_art_dir);
-
-        // When track_based_art is on, prefer the song's own image; fall back to the album image.
-        // When track_based_art is off, only look for the album image (no fallback needed).
-        let preferred_id =
-            if self.preferences.track_based_art { song.id.clone() } else { song.album_id.clone() };
-        let secondary_id =
-            if self.preferences.track_based_art { Some(song.album_id.clone()) } else { None };
-
-        // Helper: scan the covers dir for a valid cached file matching the given ID.
-        let find_cached = |id: &str| -> Option<String> {
-            let Ok(files) = std::fs::read_dir(&cover_dir) else { return None };
-            for file in files.flatten() {
-                let file_name = file.file_name().to_string_lossy().to_string();
-                if file_name.contains(id) {
-                    let path = cover_dir.join(&file_name);
-                    if let Ok(reader) = image::ImageReader::open(&path) {
-                        if reader.decode().is_ok() {
-                            return Some(file_name);
-                        } else {
-                            log::warn!("Cached cover art for {} was invalid, removing…", id);
-                            let _ =
-                                std::fs::remove_file(&path).log_warn("remove invalid cover art");
-                        }
-                    }
-                }
-            }
-            None
-        };
-
-        // 1. Preferred image available → use it directly.
-        if let Some(file_name) = find_cached(&preferred_id) {
-            return Ok(file_name);
-        }
-
-        // 2. Secondary (album) image available → show it immediately while the preferred
-        //    image downloads in the background.
-        if let Some(ref secondary) = secondary_id {
-            if let Some(file_name) = find_cached(secondary) {
-                if !second_attempt {
-                    let _ = self
-                        .db
-                        .cmd_tx
-                        .send(Command::Download(DownloadCommand::CoverArt {
-                            item_id: preferred_id,
-                        }))
-                        .await
-                        .log_dbg("queue cover art download");
-                }
-                return Ok(file_name);
-            }
-        }
-
-        // 3. Nothing cached → trigger download of the preferred image and wait for it.
-        if !second_attempt {
-            let _ = self
-                .db
-                .cmd_tx
-                .send(Command::Download(DownloadCommand::CoverArt { item_id: preferred_id }))
-                .await
-                .log_dbg("queue cover art download");
-        }
-
-        Err(Box::new(std::io::Error::new(std::io::ErrorKind::NotFound, "Artwork not found")))
-    }
-
-    pub fn get_image_buffer(img: image::DynamicImage) -> (Vec<u8>, color_thief::ColorFormat) {
-        let rgba = img.to_rgba8();
-        (rgba.to_vec(), color_thief::ColorFormat::Rgba)
-    }
-
-    fn write_accent_color_file(color: Color) {
-        let Color::Rgb(r, g, b) = color else {
-            return;
-        };
-
-        let Some(data_dir) = data_dir() else {
-            log::debug!("Could not write accent color file: data dir not available");
-            return;
-        };
-
-        let path = data_dir.join("jellyfin-tui").join("accent_color");
-        if let Some(parent) = path.parent() {
-            if let Err(err) = std::fs::create_dir_all(parent) {
-                log::debug!(
-                    "Could not write accent color file (create dir {}): {}",
-                    parent.display(),
-                    err
-                );
-                return;
-            }
-        }
-
-        if let Err(err) = std::fs::write(&path, format!("#{:02x}{:02x}{:02x}", r, g, b)) {
-            log::debug!("Could not write accent color file ({}): {}", path.display(), err);
-        }
-    }
-
-    fn grab_primary_color(&mut self, p: &str) {
-        if !self.auto_color {
-            return;
-        }
-        let img = match image::open(p) {
-            Ok(img) => img,
-            Err(_) => return,
-        };
-        let (buffer, color_type) = Self::get_image_buffer(img);
-        if let Ok(colors) = color_thief::get_palette(&buffer, color_type, 10, 8) {
-            // // resolve theme background, or default black/white depending on dark
-            // let bg = self.theme.resolve_opt(&self.theme.background).unwrap_or_else(|| {
-            //     if self.theme.dark {
-            //         Color::Black
-            //     } else {
-            //         Color::White
-            //     }
-            // });
-            //
-            // let bg_brightness = match bg {
-            //     Color::Rgb(r, g, b) => 0.299 * r as f32 + 0.587 * g as f32 + 0.114 * b as f32,
-            //     Color::Black => 0.0,
-            //     Color::White => 255.0,
-            //     _ => if self.theme.dark { 0.0 } else { 255.0 },
-            // };
-
-            let mut prominent_color = colors
-                .iter()
-                .filter(|color| {
-                    // filter out too dark or light colors
-                    let brightness =
-                        0.299 * color.r as f32 + 0.587 * color.g as f32 + 0.114 * color.b as f32;
-                    if self.theme.dark {
-                        brightness > 50.0 && brightness < 200.0
-                    } else {
-                        brightness > 20.0 && brightness < 150.0
-                    }
-                })
-                .max_by_key(|color| {
-                    let maxc = color.r.max(color.g).max(color.b) as i32;
-                    let minc = color.r.min(color.g).min(color.b) as i32;
-                    let contrast = maxc - minc;
-
-                    // saturation = (contrast / maxc) in 0..1 range
-                    let saturation =
-                        if maxc == 0 { 0.0 } else { (maxc - minc) as f32 / maxc as f32 };
-                    let sat_bonus = (saturation * 10.0) as i32;
-
-                    // penalize mid-tone orange (r > g > b) a bit (I'm an orange hater)
-                    let brightness =
-                        0.299 * color.r as f32 + 0.587 * color.g as f32 + 0.114 * color.b as f32;
-                    let orangey = color.r > color.g
-                        && color.g > color.b
-                        && (color.r as i32 - color.b as i32) > 40;
-                    let midtone = brightness > 80.0 && brightness < 180.0;
-                    let penalty = if orangey && midtone { -50 } else { 0 };
-                    let near_white_penalty =
-                        if brightness > 200.0 && saturation < 0.118 { -180 } else { 0 };
-
-                    contrast + penalty + sat_bonus + near_white_penalty
-                })
-                .unwrap_or(&colors[0]);
-
-            // last ditch effort to avoid gray colors
-            let maxc = prominent_color.r.max(prominent_color.g).max(prominent_color.b) as i32;
-            let minc = prominent_color.r.min(prominent_color.g).min(prominent_color.b) as i32;
-            let contrast = maxc - minc;
-            let near_gray = (prominent_color.r as i32 - prominent_color.g as i32).abs() < 15
-                && (prominent_color.g as i32 - prominent_color.b as i32).abs() < 15
-                || (maxc > 0 && (contrast as f32 / maxc as f32) < 0.20);
-
-            if near_gray {
-                if let Some(c) = colors.iter().max_by_key(|c| {
-                    let maxc = c.r.max(c.g).max(c.b) as i32;
-                    let minc = c.r.min(c.g).min(c.b) as i32;
-                    maxc - minc
-                }) {
-                    prominent_color = c;
-                }
-            }
-
-            let max_chan = prominent_color.r.max(prominent_color.g).max(prominent_color.b);
-            let scale = if max_chan == 0 { 1.0 } else { 255.0 / max_chan as f32 };
-            let mut r = (prominent_color.r as f32 * scale) as u8;
-            let mut g = (prominent_color.g as f32 * scale) as u8;
-            let mut b = (prominent_color.b as f32 * scale) as u8;
-
-            // enhance contrast against black and white
-            let brightness = 0.299 * r as f32 + 0.587 * g as f32 + 0.114 * b as f32;
-
-            if self.theme.dark {
-                if brightness < 80.0 {
-                    r = r.saturating_add(50);
-                    g = g.saturating_add(50);
-                    b = b.saturating_add(50);
-                }
-            } else if brightness > 200.0 {
-                r = r.saturating_sub(50);
-                g = g.saturating_sub(50);
-                b = b.saturating_sub(50);
-            } else if brightness < 40.0 {
-                // ensure it's not *too* close to black
-                r = r.saturating_add(30);
-                g = g.saturating_add(30);
-                b = b.saturating_add(30);
-            }
-
-            let color = Color::Rgb(r, g, b);
-            self.theme.set_primary_color(color);
-            Self::write_accent_color_file(color);
-        } else {
-            let fallback = self.theme.resolve(&self.theme.accent);
-            self.theme.set_primary_color(fallback);
-            Self::write_accent_color_file(fallback);
-        }
-    }
-
     pub fn save_state(&mut self) {
         let persist = self.config.get("persist").and_then(|a| a.as_bool()).unwrap_or(true);
         if !persist {

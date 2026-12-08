@@ -1,5 +1,4 @@
 use crate::client::{DiscographySong, ProgressReportInternal};
-use crate::themes::theme::Theme;
 use crate::tui::RadioMode;
 use crate::{
     client::{Album, Artist, Playlist},
@@ -8,13 +7,8 @@ use crate::{
     tui::{Filter, MpvPlaybackState, Repeat, Song, Sort},
 };
 use chrono::DateTime;
-use crokey::{KeyCombination, KeyCombinationFormat};
-use crossterm::event::{KeyCode, KeyEvent, KeyEventKind};
 use dirs::data_dir;
-use ratatui::layout::{Constraint, Direction, Layout, Margin, Rect};
-use ratatui::style::Style;
-use ratatui::widgets::{ListState, Scrollbar, ScrollbarOrientation, ScrollbarState, TableState};
-use ratatui::Frame;
+use ratatui::widgets::{ListState, ScrollbarState, TableState};
 use std::collections::HashMap;
 use std::fs::OpenOptions;
 use std::io::{BufWriter, Write};
@@ -96,17 +90,6 @@ impl<T, E: std::fmt::Display> LogErr<T, E> for Result<T, E> {
     }
 }
 
-/// Used to identify which list is currently active for keyboard input and other context-sensitive actions.
-pub enum Selectable {
-    Artist,
-    Album,
-    AlbumTrack,
-    Track,
-    Playlist,
-    PlaylistTrack,
-    Popup,
-}
-
 /// Used because paths can contain spaces and other characters that need to be normalized.
 pub fn normalize_mpvsafe_url(raw: &str) -> Result<String, String> {
     if raw.starts_with("http://") || raw.starts_with("https://") {
@@ -127,11 +110,6 @@ pub async fn run_shell_command(cmd: &String) {
     if let Err(e) = Command::new("sh").arg("-c").arg(cmd).spawn() {
         log::error!("Failed to run shell command '{}': {:#?}", cmd, e);
     }
-}
-
-/// Used to make random album order in the discography view reproducible.
-pub fn extract_album_order(tracks: &[DiscographySong]) -> Vec<String> {
-    tracks.iter().filter_map(|t| t.header_album_id().map(String::from)).collect()
 }
 
 /// Greedy word wrap measured in terminal columns rather than bytes, so accented,
@@ -187,16 +165,17 @@ pub fn format_seconds(total_seconds: u64) -> String {
 }
 
 /// Same, for jellyfin's 100ns ticks.
-pub fn figure_width(n: u64) -> usize {
-    n.checked_ilog10().map_or(0, |d| d as usize + 1)
-}
-
 pub fn format_ticks(ticks: u64) -> String {
     format_seconds(ticks / 10_000_000)
 }
 
 pub fn format_release_date(s: &str) -> Option<String> {
     DateTime::parse_from_rfc3339(s).ok().map(|dt| dt.format(" (%-d %b %Y)").to_string())
+}
+
+/// Digits in `n`, 0 for 0.
+pub fn figure_width(n: u64) -> usize {
+    n.checked_ilog10().map_or(0, |d| d as usize + 1)
 }
 
 /// "a, b, c", or "a, b, c +2 more" past three names.
@@ -208,58 +187,14 @@ pub fn summarize_names(names: &[String]) -> String {
     format!("{} +{} more", names[..MAX].join(", "), names.len() - MAX)
 }
 
-pub fn centered_rect_percent(width_percent: u16, height_percent: u16, area: Rect) -> Rect {
-    let vertical = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Percentage((100 - height_percent) / 2),
-            Constraint::Percentage(height_percent),
-            Constraint::Percentage((100 - height_percent) / 2),
-        ])
-        .split(area);
-
-    let horizontal = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([
-            Constraint::Percentage((100 - width_percent) / 2),
-            Constraint::Percentage(width_percent),
-            Constraint::Percentage((100 - width_percent) / 2),
-        ])
-        .split(vertical[1]);
-
-    horizontal[1]
-}
-
-pub fn render_scrollbar(
-    frame: &mut Frame,
-    area: Rect,
-    state: &mut ratatui::widgets::ScrollbarState,
-    theme: &Theme, // pass only what you need
-) {
-    let scrollbar = Scrollbar::default()
-        .orientation(ScrollbarOrientation::VerticalRight)
-        .symbols(ratatui::symbols::scrollbar::VERTICAL)
-        .begin_style(Style::default().fg(theme.resolve(&theme.foreground)))
-        .end_style(Style::default().fg(theme.resolve(&theme.foreground)))
-        .track_style(Style::default().fg(theme.resolve(&theme.scrollbar_track)))
-        .thumb_style(Style::default().fg(theme.resolve(&theme.scrollbar_thumb)));
-
-    frame.render_stateful_widget(
-        scrollbar,
-        area.inner(Margin { vertical: 1, horizontal: 1 }),
-        state,
-    );
-}
-
 /// Select-mode key for a playlist track: position + media id (position changes on every sync;
 /// `PlaylistItemId` collides for duplicates).
 pub fn playlist_track_key(track: &DiscographySong) -> String {
     format!("pl:{}:{}", track.playlist_position, track.id)
 }
 
-/// Media ids of the playlist tracks marked in `select`, in playlist order.
-///
-/// Media ids of the marked playlist tracks (keys are positions; resolve through the list).
+/// Media ids of the playlist tracks marked in `select`, in playlist order (keys are positions;
+/// resolve through the list).
 pub fn selected_playlist_media_ids(
     tracks: &[DiscographySong],
     select: &crate::select::SelectMode,
@@ -322,22 +257,10 @@ pub fn iso8601_now() -> String {
     chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Micros, true)
 }
 
-pub fn _crokey_to_yaml(ev: KeyEvent) -> Option<String> {
-    if ev.kind != KeyEventKind::Press {
-        return None;
-    }
-    if matches!(ev.code, KeyCode::Modifier(_)) {
-        return None;
-    }
-    let kc = KeyCombination::new(ev.code, ev.modifiers);
-    let format = KeyCombinationFormat::default().with_lowercase_modifiers();
-    Some(format.to_string(kc))
-}
-
 /// This struct should contain all the values that should **PERSIST** when the app is closed and reopened.
 /// This is PER SERVER, so if you have multiple servers, each will have its own state.
 ///
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub struct State {
     // (URL, Title, Artist, Album)
     #[serde(default)]
@@ -448,70 +371,7 @@ pub struct State {
 
 impl State {
     pub fn new() -> State {
-        Self {
-            queue: vec![],
-            active_section: ActiveSection::default(),
-            last_section: ActiveSection::default(),
-            search_section: SearchSection::default(),
-            active_tab: ActiveTab::default(),
-            current_artist: Artist::default(),
-            current_album: Album::default(),
-            current_playlist: Playlist::default(),
-            selected_artist: TableState::default(),
-            selected_track: TableState::default(),
-            selected_album: TableState::default(),
-            selected_album_track: TableState::default(),
-            selected_playlist_track: TableState::default(),
-            selected_playlist: TableState::default(),
-            tracks_scroll_state: ScrollbarState::default(),
-            albums_scroll_state: ScrollbarState::default(),
-            album_tracks_scroll_state: ScrollbarState::default(),
-            artists_scroll_state: ScrollbarState::default(),
-            playlists_scroll_state: ScrollbarState::default(),
-            playlist_tracks_scroll_state: ScrollbarState::default(),
-            help_scroll_state: ScrollbarState::default(),
-            selected_queue_item: ListState::default(),
-            selected_queue_item_manual_override: false,
-            selected_lyric: ListState::default(),
-            selected_lyric_manual_override: false,
-            current_lyric: 0,
-
-            selected_search_artist: ListState::default(),
-            selected_search_album: ListState::default(),
-            selected_search_track: ListState::default(),
-
-            artists_search_term: String::from(""),
-            albums_search_term: String::from(""),
-            album_tracks_search_term: String::from(""),
-            tracks_search_term: String::from(""),
-            playlist_tracks_search_term: String::from(""),
-            playlists_search_term: String::from(""),
-
-            search_artist_scroll_state: ScrollbarState::default(),
-            search_album_scroll_state: ScrollbarState::default(),
-            search_track_scroll_state: ScrollbarState::default(),
-
-            shuffle: false,
-
-            current_playback_state: MpvPlaybackState {
-                position: 0.0,
-                duration: 0.0,
-                current_index: 0,
-                volume: 100,
-                audio_bitrate: 0,
-                audio_samplerate: 0,
-                file_format: String::from(""),
-                hr_channels: String::from(""),
-                buffering: false,
-                seek_active: false,
-                idle_active: false,
-                cached_to: 0.0,
-            },
-            last_reported: None,
-            selected_track_id: String::new(),
-            album_view: crate::album_groups::AlbumView::default(),
-            album_facet: None,
-        }
+        Self::default()
     }
 
     /// Save the current state to a file. We keep separate files for offline and online states.
@@ -787,7 +647,7 @@ impl Preferences {
             repeat: Repeat::All,
             large_art: false,
             player_layout: None,
-            crop_cover: true,
+            crop_cover: Self::default_crop_cover(),
             track_based_art: false,
 
             transcoding: false,
@@ -798,29 +658,23 @@ impl Preferences {
             album_sort: Sort::default(),
             playlist_filter: Filter::default(),
             playlist_sort: Sort::default(),
-            tracks_sort: Sort::Descending,
+            tracks_sort: Self::default_discography_track_sort(),
 
-            preferred_global_shuffle: Some(PopupMenu::GlobalShuffle(crate::popup::ShuffleConfig {
-                tracks_n: 100,
-                only_played: true,
-                only_unplayed: false,
-                only_favorite: false,
-                only_downloaded: false,
-                year_from: None,
-                year_to: None,
-            })),
+            preferred_global_shuffle: Some(PopupMenu::GlobalShuffle(
+                crate::popup::ShuffleConfig::default(),
+            )),
 
-            theme: String::from("Dark"),
+            theme: Self::default_theme(),
 
             horizontal_pane_ratios: Self::default_horizontal_pane_ratios(),
             vertical_pane_ratios: Self::default_vertical_pane_ratios(),
 
-            instant_playlist_size: 100,
+            instant_playlist_size: Self::default_instant_playlist_size(),
             radio_mode: RadioMode::default(),
 
             server_id,
 
-            preferred_sleep_timer_minutes: 30,
+            preferred_sleep_timer_minutes: Self::default_sleep_timer_minutes(),
 
             album_collapse_mode: AlbumCollapseMode::default(),
             album_collapse_cutoff: Self::default_album_collapse_cutoff(),

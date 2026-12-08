@@ -1,20 +1,26 @@
 /* --------------------------
-Search tab rendering
+Search tab
     - The entry point is the render_search function, it runs at each frame and renders the search tab.
     - The search tab is split into 2 parts, the search area and the results area.
     - The results area contains 3 lists, artists, albums, and tracks.
+    - global_search_perform runs the search against the server, global_search opens the result
+      picked with Enter.
 -------------------------- */
 
-use crate::keyboard::{self, *};
+use crate::client::{Album, Artist};
+use crate::database::extension::{get_discography, get_tracks};
+use crate::keyboard::*;
 use crate::tui::App;
 
-use crate::helpers;
+use crate::{helpers, text, ui};
 use ratatui::{
     prelude::*,
     widgets::*,
     widgets::{Block, Borders, Paragraph},
     Frame,
 };
+
+pub const SEARCH_TRACK_PAGE_SIZE: u64 = 50;
 
 impl App {
     pub fn render_search(&mut self, app_container: Rect, frame: &mut Frame) {
@@ -27,6 +33,9 @@ impl App {
 
         let search_area = search_layout[0];
         let results_area = search_layout[1];
+
+        let total_pages = self.search_track_total.saturating_add(SEARCH_TRACK_PAGE_SIZE - 1)
+            / SEARCH_TRACK_PAGE_SIZE;
 
         let fg = self.theme.resolve(&self.theme.foreground);
         let instructions = if self.searching {
@@ -61,9 +70,6 @@ impl App {
                     .fg(self.theme.primary_color)
                     .bold(),
             ];
-            let total_pages =
-                self.search_track_total.saturating_add(keyboard::SEARCH_TRACK_PAGE_SIZE - 1)
-                    / keyboard::SEARCH_TRACK_PAGE_SIZE;
             if total_pages > 1 && matches!(self.state.search_section, SearchSection::Tracks) {
                 parts.push(" Prev/Next Page ".fg(fg));
                 parts.push(
@@ -120,10 +126,8 @@ impl App {
             ])
             .split(results_area);
 
-        let border = self.theme.resolve(&self.theme.border);
         let foreground = self.theme.resolve(&self.theme.foreground);
         let foreground_dim = self.theme.resolve(&self.theme.foreground_dim);
-        let border_type = self.border_type;
 
         let has_results = !self.search_result_artists.is_empty()
             || !self.search_result_albums.is_empty()
@@ -150,11 +154,7 @@ impl App {
             };
             frame.render_widget(
                 Paragraph::new(body).centered().wrap(Wrap { trim: false }).block(
-                    Block::default()
-                        .borders(Borders::ALL)
-                        .border_type(border_type)
-                        .border_style(border)
-                        .padding(Padding::new(0, 0, results_area.height / 2, 0)),
+                    self.pane_block(false).padding(Padding::new(0, 0, results_area.height / 2, 0)),
                 ),
                 results_area,
             );
@@ -276,9 +276,6 @@ impl App {
             })
             .collect::<Vec<ListItem>>();
 
-        let total_pages =
-            self.search_track_total.saturating_add(keyboard::SEARCH_TRACK_PAGE_SIZE - 1)
-                / keyboard::SEARCH_TRACK_PAGE_SIZE;
         let tracks_title = if total_pages > 1 {
             format!("Tracks ({}/{})", self.search_track_page + 1, total_pages)
         } else {
@@ -326,28 +323,316 @@ impl App {
             .highlight_style(self.selection_style(tracks_focused))
             .repeat_highlight_symbol(true);
 
-        // frame.render_widget(artists_list, results_layout[0]);
         frame.render_stateful_widget(artists_list, results_layout[0], &mut artist_state);
         frame.render_stateful_widget(albums_list, results_layout[1], &mut album_state);
         frame.render_stateful_widget(tracks_list, results_layout[2], &mut track_state);
 
-        helpers::render_scrollbar(
+        ui::render_scrollbar(
             frame,
             results_layout[0],
             &mut self.state.search_artist_scroll_state,
             &self.theme,
         );
-        helpers::render_scrollbar(
+        ui::render_scrollbar(
             frame,
             results_layout[1],
             &mut self.state.search_album_scroll_state,
             &self.theme,
         );
-        helpers::render_scrollbar(
+        ui::render_scrollbar(
             frame,
             results_layout[2],
             &mut self.state.search_track_scroll_state,
             &self.theme,
         );
+    }
+}
+
+impl App {
+    pub(crate) async fn global_search(&mut self) {
+        if self.searching {
+            self.global_search_perform().await;
+            return;
+        }
+
+        // if not searching, we just go to the artist/etc we selected
+        match self.state.search_section {
+            SearchSection::Artists => {
+                let artist = match self
+                    .search_result_artists
+                    .get(self.state.selected_search_artist.selected().unwrap_or(0))
+                {
+                    Some(artist) => artist,
+                    None => return,
+                };
+                let artist_id = artist.id.clone();
+
+                // in the Music tab, select this artist
+                self.state.active_tab = ActiveTab::Library;
+                self.state.active_section = ActiveSection::List;
+                self.artist_select_by_index(0);
+                self.state.artists_search_term = String::from("");
+
+                // find the artist in the artists list using .id
+                let artist = self.artists.iter().find(|a| a.id == artist_id);
+
+                if let Some(art) = artist {
+                    let index = self.artists.iter().position(|a| a.id == art.id).unwrap_or(0);
+                    self.artist_select_by_index(index);
+
+                    let selected = self.state.selected_artist.selected().unwrap_or(0);
+                    self.discography(&self.artists[selected].id.clone()).await;
+                    self.select_track_row(0);
+                }
+            }
+            SearchSection::Albums => {
+                let album = match self
+                    .search_result_albums
+                    .get(self.state.selected_search_album.selected().unwrap_or(0))
+                {
+                    Some(album) => album,
+                    None => return,
+                };
+
+                // in the Music tab, select this artist
+                self.state.active_tab = ActiveTab::Library;
+                self.state.active_section = ActiveSection::List;
+                let album_id = album.id.clone();
+
+                if album.album_artists.is_empty() {
+                    return;
+                }
+                let mut artist_id = String::from("");
+                for artist in &album.album_artists {
+                    if self.original_artists.iter().any(|a| a.id == artist.id) {
+                        let discography =
+                            match get_discography(&self.db.pool, &artist.id, self.client.as_ref())
+                                .await
+                            {
+                                Ok(tracks) if !tracks.is_empty() => Some(tracks),
+                                _ => {
+                                    if let Some(client) = self.client.as_ref() {
+                                        client.discography(&artist.id).await.ok()
+                                    } else {
+                                        None
+                                    }
+                                }
+                            };
+                        if let Some(discography) = discography {
+                            if discography.iter().any(|t| t.album_id == album_id) {
+                                artist_id = artist.id.clone();
+                                break;
+                            }
+                        }
+                    }
+                }
+
+                if artist_id.is_empty() {
+                    // if this fails, let's last attempt to find the artist by name
+                    for artist in &album.album_artists {
+                        if let Some(a) =
+                            self.original_artists.iter().find(|a| a.name == artist.name)
+                        {
+                            artist_id = a.id.clone();
+                            break;
+                        }
+                    }
+                    if artist_id.is_empty() {
+                        return;
+                    }
+                }
+
+                self.state.artists_search_term = String::from("");
+
+                let index = self.artists.iter().position(|a| a.id == artist_id).unwrap_or(0);
+                self.artist_select_by_index(index);
+
+                let selected = self.state.selected_artist.selected().unwrap_or(0);
+                self.discography(&self.artists[selected].id.clone()).await;
+                self.select_track_row(0);
+
+                self.reveal_album(&album_id);
+            }
+            SearchSection::Tracks => {
+                let track = match self
+                    .search_result_tracks
+                    .get(self.state.selected_search_track.selected().unwrap_or(0))
+                {
+                    Some(track) => track,
+                    None => return,
+                };
+
+                // in the Music tab, select this artist
+                self.state.active_tab = ActiveTab::Library;
+                self.state.active_section = ActiveSection::List;
+
+                let track_id = track.id.clone();
+                let album_artists = track.album_artists.clone();
+                if album_artists.is_empty() {
+                    return;
+                }
+                let mut artist_id = String::from("");
+                for artist in album_artists.clone() {
+                    if self.original_artists.iter().any(|a| a.id == artist.id) {
+                        let discography =
+                            match get_discography(&self.db.pool, &artist.id, self.client.as_ref())
+                                .await
+                            {
+                                Ok(tracks) if !tracks.is_empty() => Some(tracks),
+                                _ => {
+                                    if let Some(client) = self.client.as_ref() {
+                                        client.discography(&artist.id).await.ok()
+                                    } else {
+                                        None
+                                    }
+                                }
+                            };
+                        if let Some(discography) = discography {
+                            if discography.iter().any(|t| t.id == track_id) {
+                                artist_id = artist.id.clone();
+                                break;
+                            }
+                        }
+                    }
+                }
+                if artist_id.is_empty() {
+                    // if this fails, let's last attempt to find the artist by name
+                    for artist in album_artists {
+                        if let Some(a) =
+                            self.original_artists.iter().find(|a| a.name == artist.name)
+                        {
+                            artist_id = a.id.clone();
+                            break;
+                        }
+                    }
+                    if artist_id.is_empty() {
+                        return;
+                    }
+                }
+                self.state.artists_search_term = String::from("");
+
+                let index = self.artists.iter().position(|a| a.id == artist_id).unwrap_or(0);
+                self.artist_select_by_index(index);
+
+                let selected = self.state.selected_artist.selected().unwrap_or(0);
+                self.discography(&self.artists[selected].id.clone()).await;
+                self.select_track_row(0);
+
+                self.reveal_track(&track_id);
+            }
+        }
+    }
+
+    async fn global_search_perform(&mut self) {
+        let term = text::fold(&self.search_term);
+
+        let artists = self
+            .original_artists
+            .iter()
+            .filter(|a| text::fold(&a.name).contains(&term))
+            .cloned()
+            .collect::<Vec<Artist>>();
+        self.search_result_artists = artists;
+        self.search_result_artists.sort_by_cached_key(|a| text::sort_key(&a.name));
+
+        self.state.selected_search_artist.select(Some(0));
+        self.state.search_artist_scroll_state =
+            self.state.search_artist_scroll_state.content_length(self.search_result_artists.len());
+
+        let albums = self
+            .original_albums
+            .iter()
+            .filter(|a| text::fold(&a.name).contains(&term))
+            .cloned()
+            .collect::<Vec<Album>>();
+        self.search_result_albums = albums;
+        self.search_result_albums.sort_by_cached_key(|a| text::sort_key(&a.name));
+
+        self.state.selected_search_album.select(Some(0));
+        self.state.search_album_scroll_state =
+            self.state.search_album_scroll_state.content_length(self.search_result_albums.len());
+
+        let tracks = match &self.client {
+            Some(client) => {
+                client.search_tracks(self.search_term.clone(), 0, SEARCH_TRACK_PAGE_SIZE).await
+            }
+            None => {
+                let db_tracks =
+                    get_tracks(&self.db.pool, &self.search_term).await.unwrap_or_default();
+                let total = db_tracks.len() as u64;
+                Ok((db_tracks, total))
+            }
+        };
+        if let Ok((tracks, total)) = tracks {
+            self.search_track_total = total;
+            self.search_track_page = 0;
+            self.search_result_tracks = tracks;
+            self.state.selected_search_track.select(Some(0));
+            self.state.search_track_scroll_state = self
+                .state
+                .search_track_scroll_state
+                .content_length(self.search_result_tracks.len());
+        }
+
+        self.state.search_section = SearchSection::Artists;
+        if self.search_result_artists.is_empty() {
+            self.state.search_section = SearchSection::Albums;
+        }
+        if self.search_result_albums.is_empty() {
+            self.state.search_section = SearchSection::Tracks;
+        }
+        if self.search_result_tracks.is_empty()
+            && self.search_result_artists.is_empty()
+            && self.search_result_albums.is_empty()
+        {
+            self.state.search_section = SearchSection::Artists;
+        }
+        self.search_term_last = self.search_term.clone();
+        self.search_term = String::from("");
+
+        self.searching = false;
+    }
+
+    pub(crate) async fn search_tracks_next_page(&mut self) {
+        let total_pages = self.search_track_total.saturating_add(SEARCH_TRACK_PAGE_SIZE - 1)
+            / SEARCH_TRACK_PAGE_SIZE;
+        if self.search_track_page + 1 >= total_pages as usize {
+            return;
+        }
+        self.search_track_page += 1;
+        self.fetch_search_tracks_page().await;
+    }
+
+    pub(crate) async fn search_tracks_prev_page(&mut self) {
+        if self.search_track_page == 0 {
+            return;
+        }
+        self.search_track_page -= 1;
+        self.fetch_search_tracks_page().await;
+    }
+
+    async fn fetch_search_tracks_page(&mut self) {
+        let start_index = self.search_track_page as u64 * SEARCH_TRACK_PAGE_SIZE;
+        let client = match &self.client {
+            Some(c) => c.clone(),
+            None => return,
+        };
+        match client
+            .search_tracks(self.search_term_last.clone(), start_index, SEARCH_TRACK_PAGE_SIZE)
+            .await
+        {
+            Ok((tracks, total)) => {
+                self.search_track_total = total;
+                self.search_result_tracks = tracks;
+                self.state.selected_search_track.select(Some(0));
+                self.state.search_track_scroll_state = self
+                    .state
+                    .search_track_scroll_state
+                    .content_length(self.search_result_tracks.len());
+            }
+            Err(e) => {
+                log::error!("Failed to fetch search tracks page {}: {}", self.search_track_page, e);
+            }
+        }
     }
 }

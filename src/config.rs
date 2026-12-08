@@ -7,6 +7,57 @@ use std::fs::OpenOptions;
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
+use std::time::{Duration, SystemTime};
+
+/// Notices when config.yaml is saved, so the running app can reload it.
+pub struct ConfigWatcher {
+    pub path: PathBuf,
+    pub last_check: std::time::Instant,
+    pub last_mtime: Option<SystemTime>,
+    pub interval: Duration,
+}
+
+impl ConfigWatcher {
+    pub fn new(path: impl Into<PathBuf>, interval: Duration) -> Self {
+        Self {
+            path: path.into(),
+            last_check: std::time::Instant::now(),
+            last_mtime: None,
+            interval,
+        }
+    }
+
+    pub fn poll(&mut self) -> bool {
+        if self.last_check.elapsed() < self.interval {
+            return false;
+        }
+        self.last_check = std::time::Instant::now();
+
+        let metadata = match std::fs::metadata(&self.path) {
+            Ok(m) => m,
+            Err(_) => return false,
+        };
+
+        let modified = match metadata.modified() {
+            Ok(t) => t,
+            Err(_) => return false,
+        };
+
+        // if first time just store and skip
+        match self.last_mtime {
+            None => {
+                self.last_mtime = Some(modified);
+                false
+            }
+            Some(old) if old == modified => false,
+            _ => {
+                // file changed
+                self.last_mtime = Some(modified);
+                true
+            }
+        }
+    }
+}
 
 #[derive(Debug, serde::Serialize, serde::Deserialize, Clone)]
 pub struct AuthEntry {

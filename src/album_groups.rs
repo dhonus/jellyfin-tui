@@ -3,8 +3,8 @@
 
 use crate::client::{Album, DiscographySong};
 use crate::database::extension::get_album_tracks;
-use crate::helpers::{LogErr, Selectable};
-use crate::keyboard::{Action, ActiveSection};
+use crate::helpers::LogErr;
+use crate::keyboard::{Action, ActiveSection, Selectable};
 use crate::text;
 use crate::tui::App;
 use serde::{Deserialize, Serialize};

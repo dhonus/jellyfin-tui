@@ -2,6 +2,7 @@
 mod album_groups;
 mod client;
 mod config;
+mod cover_art;
 mod database;
 mod discography;
 mod discord;
@@ -244,18 +245,3 @@ fn print_help() {
     println!("\nControls:");
     println!("  For a list of controls, press '?' in the application.");
 }
-
-// fn seekable_ranges(demuxer_cache_state: &MpvNode) -> Option<Vec<(f64, f64)>> {
-//     let mut res = Vec::new();
-//     let props: HashMap<&str, MpvNode> = demuxer_cache_state.to_map()?.collect();
-//     let ranges = props.get("seekable-ranges")?.to_array()?;
-
-//     for node in ranges {
-//         let range: HashMap<&str, MpvNode> = node.to_map()?.collect();
-//         let start = range.get("start")?.to_f64()?;
-//         let end = range.get("end")?.to_f64()?;
-//         res.push((start, end));
-//     }
-
-//     Some(res)
-// }

@@ -11,7 +11,6 @@ use crate::{
         query_download_tracks, remove_track_download, remove_tracks_downloads, DownloadStatus,
     },
 };
-use core::panic;
 use reqwest::header::CONTENT_LENGTH;
 use sqlx::{Pool, Sqlite, SqlitePool};
 use std::collections::{HashMap, VecDeque};
@@ -1148,9 +1147,11 @@ pub async fn t_playlist_updater(
                 .fetch_optional(&*pool)
                 .await?;
         let file_path = data_dir.join(&track.album_id).join(&track.id);
-        download_fixes.push(match ds {
-            Some(DownloadStatus::Downloaded) if !file_path.exists() => Some("NotDownloaded"),
-            Some(_) if file_path.exists() => Some("Downloaded"),
+        download_fixes.push(match (ds, file_path.exists()) {
+            (Some(DownloadStatus::Downloaded), false) => Some("NotDownloaded"),
+            // already right: rewriting it would report a change on every refresh
+            (Some(DownloadStatus::Downloaded), true) => None,
+            (Some(_), true) => Some("Downloaded"),
             _ => None,
         });
     }
@@ -1292,44 +1293,6 @@ async fn offline_tracks_checker(
 
     Ok(())
 }
-
-// Deletes local albums for the given server that are not present in the remote list.
-// Uses a temporary table to store remote album IDs.
-//
-// Returns the number of rows affected.
-// async fn delete_missing_albums(
-//     pool: &SqlitePool,
-//     server_id: &str,
-//     remote_album_ids: &[String],
-// ) -> Result<usize, Box<dyn std::error::Error + Send + Sync>> {
-//     let mut tx = pool.begin().await?;
-//
-//     sqlx::query("CREATE TEMPORARY TABLE tmp_remote_album_ids (id TEXT PRIMARY KEY);")
-//         .execute(&mut *tx)
-//         .await?;
-//
-//     for album_id in remote_album_ids {
-//         sqlx::query("INSERT INTO tmp_remote_album_ids (id) VALUES (?);")
-//             .bind(album_id)
-//             .execute(&mut *tx)
-//             .await?;
-//     }
-//
-//     let deleted_albums: Vec<(String,)> = sqlx::query_as(
-//         "DELETE FROM albums
-//          WHERE id NOT IN (SELECT id FROM tmp_remote_album_ids)
-//          RETURNING id;",
-//     )
-//     .fetch_all(&mut *tx)
-//     .await?;
-//
-//     sqlx::query("DROP TABLE IF EXISTS tmp_remote_album_ids;")
-//         .execute(&mut *tx)
-//         .await?;
-//
-//     tx.commit().await?;
-//     Ok(deleted_albums.len())
-// }
 
 async fn track_process_queued_download(
     pool: &SqlitePool,

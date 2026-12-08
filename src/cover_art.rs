@@ -1,0 +1,409 @@
+/* --------------------------
+Cover art for the current song
+    - Picks the terminal graphics protocol (`picker`) and follows font size changes
+    - Finds the cached image, or asks the database worker to download it
+    - Fits the decoded image to the box it is drawn in
+    - Takes the accent colour from the cover when `auto_color` is on
+-------------------------- */
+use crate::database::database::{Command, DownloadCommand};
+use crate::helpers::LogErr;
+use crate::tui::{App, Song};
+use dirs::data_dir;
+use ratatui::layout::Size;
+use ratatui::style::Color;
+use ratatui_image::picker::Picker;
+use std::path::PathBuf;
+
+impl App {
+    /// Set `picker` from the config and theme. The terminal is queried once at startup, art on
+    /// or off: after that crossterm is reading stdin, and a query's replies would land in the
+    /// event stream and on screen.
+    pub(crate) fn sync_picker(&mut self) {
+        let art = self.config.get("art").and_then(|a| a.as_bool()).unwrap_or(true);
+        if !art {
+            self.picker = None;
+            return;
+        }
+        let mut picker = self
+            .resized_picker
+            .as_ref()
+            .or(self.terminal_picker.as_ref())
+            .cloned()
+            .unwrap_or_else(Picker::halfblocks);
+        if let Some(Color::Rgb(r, g, b)) = self.theme.resolve_opt(&self.theme.background) {
+            picker.set_background_color(Some(image::Rgba([r, g, b, 255])));
+        }
+        self.picker = Some(picker);
+    }
+
+    pub(crate) fn is_iterm2() -> bool {
+        let has = |var: &str| std::env::var(var).is_ok_and(|v| v.contains("iTerm"));
+        has("TERM_PROGRAM") || has("LC_TERMINAL")
+    }
+
+    pub(crate) fn window_cell_size() -> Option<(u16, u16)> {
+        let size = crossterm::terminal::window_size().ok()?;
+        if size.width == 0 || size.height == 0 || size.columns == 0 || size.rows == 0 {
+            return None;
+        }
+        Some((size.width / size.columns, size.height / size.rows))
+    }
+
+    /// Follow a font size change (zoom) without querying the terminal: the cell size comes from
+    /// the window's pixel size, which the kernel reports.
+    pub(crate) fn refresh_picker_font_size(&mut self) {
+        let Some(probed) = self.terminal_picker.as_ref() else {
+            return;
+        };
+        let Some(cell) = Self::window_cell_size() else {
+            return;
+        };
+        if Some(cell) == self.probed_cell_size {
+            if self.resized_picker.take().is_some() {
+                self.sync_picker();
+            }
+            return;
+        }
+        if let Some(current) = self.resized_picker.as_ref().map(|p| p.font_size()) {
+            if (current.width, current.height) == cell {
+                return;
+            }
+        }
+        // deprecated in favour of the query, which is exactly what can't run here
+        #[allow(deprecated)]
+        let mut picker = Picker::from_fontsize(cell.into());
+        picker.set_protocol_type(probed.protocol_type());
+        self.resized_picker = Some(picker);
+        self.sync_picker();
+    }
+
+    /// song - the current song
+    /// force - whether to force update the cover art
+    /// second_attempt - whether this was called after attempting to fetch the cover art in the background
+    pub async fn update_cover_art(&mut self, song: &Song, force: bool, second_attempt: bool) {
+        // When track_based_art is on, each track has its own art, so compare by song ID.
+        // Otherwise, all tracks in an album share art, so comparing by album ID avoids
+        // redundant reloads when consecutive tracks are from the same album.
+        let cover_art_id =
+            if self.preferences.track_based_art { song.id.clone() } else { song.album_id.clone() };
+        if force || self.previous_song_parent_id != cover_art_id || self.cover_art.is_none() {
+            self.previous_song_parent_id = cover_art_id;
+
+            match self.get_cover_art(song, second_attempt).await {
+                Ok(cover_image) => {
+                    let p = format!("{}/{}", self.cover_art_dir, cover_image);
+
+                    let Some(img) = image::ImageReader::open(&p).ok().and_then(|r| r.decode().ok())
+                    else {
+                        self.use_accent_fallback();
+                        return;
+                    };
+                    if let Some(picker) = &mut self.picker {
+                        let image_fit_state = picker.new_resize_protocol(img.clone());
+                        self.cover_art = Some(image_fit_state);
+                        self.cover_art_path = p.clone();
+                        self.cover_art_source = Some(img);
+                        self.cover_art_fitted = None;
+                    }
+                    self.grab_primary_color(&p);
+                }
+                Err(_) => {
+                    if second_attempt {
+                        self.clear_cover_art();
+                        self.use_accent_fallback();
+                    }
+                }
+            }
+        }
+    }
+
+    // called on terminal size change to fit the cover art again
+    pub async fn refresh_cover_art(&mut self) {
+        if self.cover_art_source.is_none() {
+            if let Ok(reader) = image::ImageReader::open(&self.cover_art_path) {
+                if let Ok(img) = reader.decode() {
+                    self.cover_art_source = Some(img);
+                }
+            }
+        }
+        self.reset_cover_fit();
+    }
+
+    async fn get_cover_art(
+        &mut self,
+        song: &Song,
+        second_attempt: bool,
+    ) -> std::result::Result<String, Box<dyn std::error::Error>> {
+        if song.album_id.is_empty() {
+            return Err(Box::new(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "Album ID is empty",
+            )));
+        }
+        let cover_dir = PathBuf::from(&self.cover_art_dir);
+
+        // When track_based_art is on, prefer the song's own image; fall back to the album image.
+        // When track_based_art is off, only look for the album image (no fallback needed).
+        let preferred_id =
+            if self.preferences.track_based_art { song.id.clone() } else { song.album_id.clone() };
+        let secondary_id =
+            if self.preferences.track_based_art { Some(song.album_id.clone()) } else { None };
+
+        // Helper: scan the covers dir for a valid cached file matching the given ID.
+        let find_cached = |id: &str| -> Option<String> {
+            let Ok(files) = std::fs::read_dir(&cover_dir) else { return None };
+            for file in files.flatten() {
+                let file_name = file.file_name().to_string_lossy().to_string();
+                if file_name.contains(id) {
+                    let path = cover_dir.join(&file_name);
+                    if let Ok(reader) = image::ImageReader::open(&path) {
+                        if reader.decode().is_ok() {
+                            return Some(file_name);
+                        } else {
+                            log::warn!("Cached cover art for {} was invalid, removing…", id);
+                            let _ =
+                                std::fs::remove_file(&path).log_warn("remove invalid cover art");
+                        }
+                    }
+                }
+            }
+            None
+        };
+
+        // 1. Preferred image available → use it directly.
+        if let Some(file_name) = find_cached(&preferred_id) {
+            return Ok(file_name);
+        }
+
+        // 2. Secondary (album) image available → show it immediately while the preferred
+        //    image downloads in the background.
+        if let Some(ref secondary) = secondary_id {
+            if let Some(file_name) = find_cached(secondary) {
+                if !second_attempt {
+                    let _ = self
+                        .db
+                        .cmd_tx
+                        .send(Command::Download(DownloadCommand::CoverArt {
+                            item_id: preferred_id,
+                        }))
+                        .await
+                        .log_dbg("queue cover art download");
+                }
+                return Ok(file_name);
+            }
+        }
+
+        // 3. Nothing cached → trigger download of the preferred image and wait for it.
+        if !second_attempt {
+            let _ = self
+                .db
+                .cmd_tx
+                .send(Command::Download(DownloadCommand::CoverArt { item_id: preferred_id }))
+                .await
+                .log_dbg("queue cover art download");
+        }
+
+        Err(Box::new(std::io::Error::new(std::io::ErrorKind::NotFound, "Artwork not found")))
+    }
+
+    /// No colour to take from a cover: go back to the theme's accent.
+    fn use_accent_fallback(&mut self) {
+        let fallback = self.theme.resolve(&self.theme.accent);
+        self.theme.set_primary_color(fallback);
+        Self::write_accent_color_file(fallback);
+    }
+
+    fn write_accent_color_file(color: Color) {
+        let Color::Rgb(r, g, b) = color else {
+            return;
+        };
+
+        let Some(data_dir) = data_dir() else {
+            log::debug!("Could not write accent color file: data dir not available");
+            return;
+        };
+
+        let path = data_dir.join("jellyfin-tui").join("accent_color");
+        if let Some(parent) = path.parent() {
+            if let Err(err) = std::fs::create_dir_all(parent) {
+                log::debug!(
+                    "Could not write accent color file (create dir {}): {}",
+                    parent.display(),
+                    err
+                );
+                return;
+            }
+        }
+
+        if let Err(err) = std::fs::write(&path, format!("#{:02x}{:02x}{:02x}", r, g, b)) {
+            log::debug!("Could not write accent color file ({}): {}", path.display(), err);
+        }
+    }
+
+    fn grab_primary_color(&mut self, p: &str) {
+        if !self.auto_color {
+            return;
+        }
+        let img = match image::open(p) {
+            Ok(img) => img,
+            Err(_) => return,
+        };
+        let buffer = img.to_rgba8();
+        if let Ok(colors) = color_thief::get_palette(&buffer, color_thief::ColorFormat::Rgba, 10, 8)
+        {
+            let mut prominent_color = colors
+                .iter()
+                .filter(|color| {
+                    // filter out too dark or light colors
+                    let brightness =
+                        0.299 * color.r as f32 + 0.587 * color.g as f32 + 0.114 * color.b as f32;
+                    if self.theme.dark {
+                        brightness > 50.0 && brightness < 200.0
+                    } else {
+                        brightness > 20.0 && brightness < 150.0
+                    }
+                })
+                .max_by_key(|color| {
+                    let maxc = color.r.max(color.g).max(color.b) as i32;
+                    let minc = color.r.min(color.g).min(color.b) as i32;
+                    let contrast = maxc - minc;
+
+                    // saturation = (contrast / maxc) in 0..1 range
+                    let saturation =
+                        if maxc == 0 { 0.0 } else { (maxc - minc) as f32 / maxc as f32 };
+                    let sat_bonus = (saturation * 10.0) as i32;
+
+                    // penalize mid-tone orange (r > g > b) a bit (I'm an orange hater)
+                    let brightness =
+                        0.299 * color.r as f32 + 0.587 * color.g as f32 + 0.114 * color.b as f32;
+                    let orangey = color.r > color.g
+                        && color.g > color.b
+                        && (color.r as i32 - color.b as i32) > 40;
+                    let midtone = brightness > 80.0 && brightness < 180.0;
+                    let penalty = if orangey && midtone { -50 } else { 0 };
+                    let near_white_penalty =
+                        if brightness > 200.0 && saturation < 0.118 { -180 } else { 0 };
+
+                    contrast + penalty + sat_bonus + near_white_penalty
+                })
+                .unwrap_or(&colors[0]);
+
+            // last ditch effort to avoid gray colors
+            let maxc = prominent_color.r.max(prominent_color.g).max(prominent_color.b) as i32;
+            let minc = prominent_color.r.min(prominent_color.g).min(prominent_color.b) as i32;
+            let contrast = maxc - minc;
+            let near_gray = (prominent_color.r as i32 - prominent_color.g as i32).abs() < 15
+                && (prominent_color.g as i32 - prominent_color.b as i32).abs() < 15
+                || (maxc > 0 && (contrast as f32 / maxc as f32) < 0.20);
+
+            if near_gray {
+                if let Some(c) = colors.iter().max_by_key(|c| {
+                    let maxc = c.r.max(c.g).max(c.b) as i32;
+                    let minc = c.r.min(c.g).min(c.b) as i32;
+                    maxc - minc
+                }) {
+                    prominent_color = c;
+                }
+            }
+
+            let max_chan = prominent_color.r.max(prominent_color.g).max(prominent_color.b);
+            let scale = if max_chan == 0 { 1.0 } else { 255.0 / max_chan as f32 };
+            let mut r = (prominent_color.r as f32 * scale) as u8;
+            let mut g = (prominent_color.g as f32 * scale) as u8;
+            let mut b = (prominent_color.b as f32 * scale) as u8;
+
+            // enhance contrast against black and white
+            let brightness = 0.299 * r as f32 + 0.587 * g as f32 + 0.114 * b as f32;
+
+            if self.theme.dark {
+                if brightness < 80.0 {
+                    r = r.saturating_add(50);
+                    g = g.saturating_add(50);
+                    b = b.saturating_add(50);
+                }
+            } else if brightness > 200.0 {
+                r = r.saturating_sub(50);
+                g = g.saturating_sub(50);
+                b = b.saturating_sub(50);
+            } else if brightness < 40.0 {
+                // ensure it's not *too* close to black
+                r = r.saturating_add(30);
+                g = g.saturating_add(30);
+                b = b.saturating_add(30);
+            }
+
+            let color = Color::Rgb(r, g, b);
+            self.theme.set_primary_color(color);
+            Self::write_accent_color_file(color);
+        } else {
+            self.use_accent_fallback();
+        }
+    }
+
+    /// Rebuild the cover cropped to whole cells. The box rounds to the nearest cell rather
+    /// than up, so under half a row or column is lost.
+    pub(crate) fn refit_cover(&mut self, available: Size) {
+        let (Some(picker), Some(source)) = (self.picker.as_ref(), self.cover_art_source.as_ref())
+        else {
+            return;
+        };
+        let font = picker.font_size();
+        let (source_width, source_height) = (source.width(), source.height());
+        if source_width == 0 || source_height == 0 || font.width == 0 || font.height == 0 {
+            return;
+        }
+
+        let width = available.width.min(
+            ((source_width * font.height as u32) as f32
+                / (source_height * font.width as u32) as f32
+                * available.height as f32)
+                .round() as u16,
+        );
+        let pixel_width = width as u32 * font.width as u32;
+        let height = ((pixel_width * source_height) as f32
+            / (source_width * font.height as u32) as f32)
+            .round()
+            .max(1.0) as u16;
+        if width == 0 || height == 0 {
+            return;
+        }
+        if self.cover_art_fitted == Some((width, height)) {
+            return;
+        }
+
+        let pixel_height = height as u32 * font.height as u32;
+        // rounded away from the box's aspect: a pixel over costs a whole cell to `ceil`
+        let (crop_width, crop_height) = if source_width * pixel_height > source_height * pixel_width
+        {
+            ((source_height * pixel_width).div_ceil(pixel_height).min(source_width), source_height)
+        } else {
+            (source_width, (source_width * pixel_height / pixel_width).max(1))
+        };
+        let cropped = source.crop_imm(
+            (source_width - crop_width) / 2,
+            (source_height - crop_height) / 2,
+            crop_width,
+            crop_height,
+        );
+
+        if let Some(picker) = self.picker.as_mut() {
+            self.cover_art = Some(picker.new_resize_protocol(cropped));
+            self.cover_art_fitted = Some((width, height));
+        }
+    }
+
+    pub(crate) fn clear_cover_art(&mut self) {
+        self.cover_art = None;
+        self.cover_art_source = None;
+        self.cover_art_fitted = None;
+        self.cover_art_path.clear();
+    }
+
+    pub(crate) fn reset_cover_fit(&mut self) {
+        self.cover_art_fitted = None;
+        if let (Some(picker), Some(source)) = (self.picker.as_mut(), self.cover_art_source.as_ref())
+        {
+            self.cover_art = Some(picker.new_resize_protocol(source.clone()));
+        }
+    }
+}

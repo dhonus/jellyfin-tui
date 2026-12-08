@@ -1,8 +1,6 @@
 use ratatui::prelude::Color;
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
 use std::str::FromStr;
-use std::time::{Duration, SystemTime};
 
 // A color that can either be a fixed color, "auto" (use primary color), or "tinted" (base color
 // blended slightly towards primary_color by the theme's tint_strength)
@@ -1182,7 +1180,6 @@ impl Theme {
         let fg_dim = AutoColor::Fixed(Color::Rgb(0x62, 0x72, 0xa4)); // comment
         let fg_disabled = AutoColor::Fixed(Color::Rgb(0x52, 0x58, 0x78));
 
-        let _cyan = AutoColor::Fixed(Color::Rgb(0x8b, 0xe9, 0xfd)); // cyan
         let purple = AutoColor::Fixed(Color::Rgb(0xbd, 0x93, 0xf9)); // purple
         let pink = AutoColor::Fixed(Color::Rgb(0xff, 0x79, 0xc6)); // pink
 
@@ -1224,55 +1221,6 @@ impl Theme {
             album_header_foreground: fg,
 
             ..Default::default()
-        }
-    }
-}
-
-pub struct ConfigWatcher {
-    pub path: PathBuf,
-    pub last_check: std::time::Instant,
-    pub last_mtime: Option<SystemTime>,
-    pub interval: Duration,
-}
-
-impl ConfigWatcher {
-    pub fn new(path: impl Into<PathBuf>, interval: Duration) -> Self {
-        Self {
-            path: path.into(),
-            last_check: std::time::Instant::now(),
-            last_mtime: None,
-            interval,
-        }
-    }
-
-    pub fn poll(&mut self) -> bool {
-        if self.last_check.elapsed() < self.interval {
-            return false;
-        }
-        self.last_check = std::time::Instant::now();
-
-        let metadata = match std::fs::metadata(&self.path) {
-            Ok(m) => m,
-            Err(_) => return false,
-        };
-
-        let modified = match metadata.modified() {
-            Ok(t) => t,
-            Err(_) => return false,
-        };
-
-        // if first time just store and skip
-        match self.last_mtime {
-            None => {
-                self.last_mtime = Some(modified);
-                false
-            }
-            Some(old) if old == modified => false,
-            _ => {
-                // file changed
-                self.last_mtime = Some(modified);
-                true
-            }
         }
     }
 }

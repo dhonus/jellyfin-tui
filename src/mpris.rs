@@ -102,13 +102,7 @@ impl App {
     pub async fn handle_mpris_events(&mut self) {
         while let Ok(event) = self.mpris_rx.try_recv() {
             match event {
-                MediaControlEvent::Toggle => {
-                    if self.paused {
-                        self.play().await;
-                    } else {
-                        self.pause().await;
-                    }
-                }
+                MediaControlEvent::Toggle => self.play_pause().await,
                 MediaControlEvent::Play => {
                     self.play().await;
                 }
@@ -126,7 +120,7 @@ impl App {
                 }
                 MediaControlEvent::Seek(direction, duration) => {
                     if self.stopped {
-                        return;
+                        continue;
                     }
                     let rel = duration.as_secs_f64()
                         * if matches!(direction, SeekDirection::Forward) { 1.0 } else { -1.0 };
@@ -135,7 +129,7 @@ impl App {
                 }
                 MediaControlEvent::SetPosition(position) => {
                     if self.stopped {
-                        return;
+                        continue;
                     }
                     let secs = position.as_secs_f64();
                     self.notify_mpris_seek(secs);

@@ -1,9 +1,9 @@
 use ratatui::{prelude::*, widgets::*, Frame};
 
-use crate::helpers::centered_rect_percent;
 use crate::keyboard::{Action, ActionCategory};
 use crate::text::{find_all_subsequences, search_ranked_indices, Searchable};
 use crate::themes::theme::Theme;
+use crate::ui::centered_rect_percent;
 
 use crokey::{KeyCombination, OneToThree};
 use indexmap::IndexMap;
@@ -181,7 +181,7 @@ pub fn render_help_modal(
         .column_spacing(2),
         table_area,
     );
-    crate::helpers::render_scrollbar(frame, table_area, scroll_state, theme);
+    crate::ui::render_scrollbar(frame, table_area, scroll_state, theme);
 }
 
 fn build_grouped(
