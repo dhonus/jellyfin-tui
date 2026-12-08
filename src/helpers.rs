@@ -700,7 +700,7 @@ impl Preferences {
     }
 
     pub fn default_horizontal_pane_ratios() -> (u16, u16, u16) {
-        (22, 56, 22)
+        (20, 60, 20)
     }
 
     pub fn default_vertical_pane_ratios() -> (u16, u16, u16) {
