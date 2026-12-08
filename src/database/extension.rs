@@ -5,7 +5,7 @@ use crate::{
     client::{Album, Artist, Client, DiscographySong, Lyric, Playlist},
     database::database::data_updater,
     popup::PopupMenu,
-    tui,
+    text, tui,
     tui::PendingReveal,
 };
 use ratatui::widgets::ScrollbarState;
@@ -1374,6 +1374,7 @@ pub async fn get_playlists_with_tracks(
     Ok(playlists)
 }
 
+/// Downloaded tracks whose title, album or artists contain `search_term`.
 pub async fn get_tracks(
     pool: &SqlitePool,
     search_term: &str,
@@ -1389,15 +1390,13 @@ pub async fn get_tracks(
         r#"
         SELECT track
         FROM tracks
-        WHERE track LIKE ?
-          AND download_status = 'Downloaded'
+        WHERE download_status = 'Downloaded'
           AND library_id IN ({})
         "#,
         placeholders
     );
 
-    let mut query =
-        sqlx::query_as::<_, (String,)>(sqlx::AssertSqlSafe(sql)).bind(format!("%{}%", search_term));
+    let mut query = sqlx::query_as::<_, (String,)>(sqlx::AssertSqlSafe(sql));
 
     for lib in libs {
         query = query.bind(lib);
@@ -1405,9 +1404,17 @@ pub async fn get_tracks(
 
     let rows = query.fetch_all(pool).await?;
 
+    // filtered here because LIKE only ignores ASCII case
+    let term = text::fold(search_term);
     let tracks = rows
         .into_iter()
-        .map(|(json,)| serde_json::from_str::<DiscographySong>(&json).unwrap())
+        .filter_map(|(json,)| serde_json::from_str::<DiscographySong>(&json).ok())
+        .filter(|track| {
+            [&track.name, &track.album, &track.album_artist]
+                .into_iter()
+                .chain(&track.artists)
+                .any(|field| text::fold(field).contains(&term))
+        })
         .collect();
 
     Ok(tracks)

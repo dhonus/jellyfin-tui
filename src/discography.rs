@@ -10,7 +10,7 @@ use std::collections::HashSet;
 use std::ops::Range;
 
 use crate::client::DiscographySong;
-use crate::helpers::search_ranked_indices;
+use crate::text::search_ranked_indices;
 
 pub const ALBUM_HEADER_PREFIX: &str = "_album_";
 

@@ -17,9 +17,9 @@ mod popup;
 mod queue;
 mod search;
 mod select;
-mod sort;
 #[cfg(test)]
 mod tests;
+mod text;
 mod themes;
 mod tui;
 mod ui;

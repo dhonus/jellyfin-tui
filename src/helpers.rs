@@ -3,7 +3,6 @@ use crate::themes::theme::Theme;
 use crate::tui::RadioMode;
 use crate::{
     client::{Album, Artist, Playlist},
-    helpers,
     keyboard::{ActiveSection, ActiveTab, SearchSection},
     popup::PopupMenu,
     tui::{Filter, MpvPlaybackState, Repeat, Song, Sort},
@@ -20,7 +19,8 @@ use std::collections::HashMap;
 use std::fs::OpenOptions;
 use std::io::{BufWriter, Write};
 use tokio::process::Command;
-use unicode_normalization::char::decompose_canonical;
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_truncate::UnicodeTruncateStr;
 
 /// A cancellable background fetch. `generation` tags each request so stale results
 /// can be dropped; `task` lets us abort the one in flight.
@@ -96,134 +96,6 @@ impl<T, E: std::fmt::Display> LogErr<T, E> for Result<T, E> {
     }
 }
 
-fn normalize_char(c: char) -> char {
-    let mut base = c;
-    decompose_canonical(c, |dc| {
-        if !matches!(dc as u32, 0x0300..=0x036F | 0x1AB0..=0x1AFF | 0x1DC0..=0x1DFF) {
-            base = dc;
-        }
-    });
-    base
-}
-
-/// Lowercase + strip common Latin diacritics. Used for accent-insensitive search.
-pub fn normalize_for_search(s: &str) -> String {
-    s.chars().flat_map(|c| c.to_lowercase()).map(normalize_char).collect()
-}
-
-fn tightest_match(needle: &[char], haystack: &[(char, (usize, usize))]) -> Option<Vec<usize>> {
-    let mut best: Option<Vec<usize>> = None;
-    let mut from = 0;
-    while let Some(end) = needle.iter().try_fold(from, |at, wanted| {
-        Some(at + haystack.get(at..)?.iter().position(|(c, _)| c == wanted)? + 1)
-    }) {
-        let mut picked = Vec::with_capacity(needle.len());
-        let mut at = end;
-        for wanted in needle.iter().rev() {
-            at = haystack[..at].iter().rposition(|(c, _)| c == wanted)?;
-            picked.push(at);
-        }
-        picked.reverse();
-
-        let spread = |positions: &[usize]| positions[positions.len() - 1] - positions[0];
-        if best.as_ref().is_none_or(|current| spread(&picked) < spread(current)) {
-            best = Some(picked);
-        }
-        from = at + 1;
-    }
-    best
-}
-
-/// Finds `needle` in `haystack` as a subsequence and returns the matched byte index ranges.
-pub fn find_all_subsequences(needle: &str, haystack: &str) -> Vec<(usize, usize)> {
-    let mut needle_chars = needle.chars().flat_map(char::to_lowercase).map(normalize_char);
-    let mut current_needle_char = needle_chars.next();
-    if current_needle_char.is_none() {
-        return Vec::new();
-    }
-    for c in haystack.chars().flat_map(char::to_lowercase).map(normalize_char) {
-        if current_needle_char == Some(c) {
-            current_needle_char = needle_chars.next();
-        }
-    }
-    if current_needle_char.is_some() {
-        return Vec::new();
-    }
-
-    let needle: Vec<char> =
-        needle.chars().flat_map(char::to_lowercase).map(normalize_char).collect();
-    let haystack: Vec<(char, (usize, usize))> = haystack
-        .char_indices()
-        .flat_map(|(start, c)| {
-            let range = (start, start + c.len_utf8());
-            c.to_lowercase().map(move |lower| (normalize_char(lower), range))
-        })
-        .collect();
-
-    let literal = haystack
-        .windows(needle.len())
-        .find(|window| window.iter().zip(&needle).all(|((c, _), n)| c == n));
-    let mut matched: Vec<(usize, usize)> = match literal {
-        Some(window) => window.iter().map(|(_, range)| *range).collect(),
-        None => {
-            let Some(picked) = tightest_match(&needle, &haystack) else {
-                return Vec::new();
-            };
-            picked.into_iter().map(|i| haystack[i].1).collect()
-        }
-    };
-    matched.dedup();
-    matched
-}
-
-/// Trait abstracting over anything that can be searched by name. This includes Artists, Albums, Tracks, Playlists, etc.
-pub trait Searchable {
-    fn id(&self) -> &str;
-    fn name(&self) -> &str;
-}
-
-/// Search results as a vector of IDs. Used in all searchable areas
-///
-pub fn search_ranked_indices<T: Searchable>(
-    items: &[T],
-    search_term: &str,
-    empty_returns_all: bool,
-) -> Vec<usize> {
-    if empty_returns_all && search_term.is_empty() {
-        return (0..items.len()).collect();
-    }
-
-    let term = normalize_for_search(search_term);
-
-    let mut scored: Vec<(usize, usize)> = items
-        .iter()
-        .enumerate()
-        .filter_map(|(i, item)| {
-            let matches = helpers::find_all_subsequences(&term, item.name());
-            if matches.is_empty() {
-                None
-            } else {
-                let score = matches.last().unwrap().1 - matches.first().unwrap().0;
-                Some((i, score))
-            }
-        })
-        .collect();
-
-    scored.sort_by_key(|&(_, score)| score);
-    scored.into_iter().map(|(i, _)| i).collect()
-}
-
-pub fn search_ranked_refs<'a, T: Searchable>(
-    items: &'a [T],
-    search_term: &str,
-    empty_returns_all: bool,
-) -> Vec<&'a T> {
-    search_ranked_indices(items, search_term, empty_returns_all)
-        .into_iter()
-        .map(|i| &items[i])
-        .collect()
-}
-
 /// Used to identify which list is currently active for keyboard input and other context-sensitive actions.
 pub enum Selectable {
     Artist,
@@ -271,11 +143,22 @@ pub fn wrap_to_width(text: &str, width: usize) -> Vec<String> {
     let mut lines: Vec<String> = Vec::new();
     let mut line = String::new();
     let mut line_width = 0;
-    for word in text.split_whitespace() {
-        let word_width = ratatui::text::Span::raw(word).width();
+    for mut word in text.split_whitespace() {
+        let mut word_width = ratatui::text::Span::raw(word).width();
         if line_width > 0 && line_width + 1 + word_width > width {
             lines.push(std::mem::take(&mut line));
             line_width = 0;
+        }
+        // break words wider than the pane, e.g. CJK lyrics with no spaces
+        while word_width > width {
+            let (head, head_width) = word.unicode_truncate(width);
+            if head.is_empty() {
+                break; // too narrow for even one grapheme
+            }
+            line.push_str(head);
+            lines.push(std::mem::take(&mut line));
+            word = &word[head.len()..];
+            word_width -= head_width;
         }
         if line_width > 0 {
             line.push(' ');
@@ -744,7 +627,7 @@ impl Symbols {
     pub fn spinner_stages(&self) -> Vec<String> {
         let spinner =
             if self.spinner.is_empty() { Self::default().spinner } else { self.spinner.clone() };
-        spinner.chars().map(|c| c.to_string()).collect()
+        spinner.graphemes(true).map(String::from).collect()
     }
 }
 

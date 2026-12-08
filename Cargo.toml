@@ -46,7 +46,6 @@ rand = "0.10.3"
 random-string = "1.1.0"
 ratatui = { version = "0.30.2", default-features = false, features = ["crossterm", "layout-cache", "serde"] }
 ratatui-image = { version = "11.1.0", default-features = false, features = ["crossterm"] }
-regex = "1.13.1"
 reqwest = { version = "0.13.5", default-features = false, features = ["blocking", "http2", "json", "query", "stream"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
@@ -56,6 +55,7 @@ strum = { version = "0.28.0", features = ["derive"] }
 tokio = { workspace = true, features = ["full"] }
 tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["connect"] }
 unicode-normalization = "0.1.26"
+unicode-segmentation = "1.13.3"
 unicode-truncate = "3.0.0"
 url = "2.5.8"
 

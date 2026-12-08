@@ -103,70 +103,29 @@ fn wrapping_measures_columns_not_bytes() {
 }
 
 #[test]
+fn wrapping_cuts_a_word_wider_than_the_pane() {
+    // CJK lyrics have no spaces to break at
+    assert_eq!(
+        wrap_to_width("夢ならばどれほどよかったでしょう", 10),
+        vec!["夢ならばど", "れほどよか", "ったでしょ", "う"]
+    );
+    assert_eq!(
+        wrap_to_width("la supercalifragilistic", 5),
+        vec!["la", "super", "calif", "ragil", "istic"]
+    );
+    // cut between graphemes, never inside one
+    assert_eq!(wrap_to_width("e\u{301}e\u{301}e\u{301}", 2), vec!["e\u{301}e\u{301}", "e\u{301}"]);
+    // a zero-width word stays on the line
+    assert_eq!(wrap_to_width("\u{200b} abcdefgh", 4), vec!["\u{200b}abcd", "efgh"]);
+}
+
+#[test]
 fn wrapping_never_emits_a_leading_empty_line_or_panics_when_narrow() {
-    assert_eq!(wrap_to_width("supercalifragilistic", 5), vec!["supercalifragilistic"]);
+    assert_eq!(wrap_to_width("supercalifragilistic", 5)[0], "super");
     assert_eq!(wrap_to_width("", 20), vec![""]);
     assert_eq!(wrap_to_width("a b", 0), vec!["a b"]);
-}
-
-use crate::helpers::{find_all_subsequences, search_ranked_indices, Searchable};
-
-fn check_ranges(needle: &str, haystack: &str) -> Vec<String> {
-    let ranges = find_all_subsequences(needle, haystack);
-    let mut last = 0;
-    let mut matched = vec![];
-    for (start, end) in ranges {
-        assert!(last <= start, "{:?} overlaps the previous range in {:?}", (start, end), haystack);
-        let _ = &haystack[last..start];
-        matched.push(haystack[start..end].to_string());
-        last = end;
-    }
-    let _ = &haystack[last..];
-    matched
-}
-
-#[test]
-fn ranges_index_the_haystack_as_given_not_a_lowercased_copy() {
-    assert_eq!(check_ranges("iç", "İstanbul'da çay"), vec!["İ", "ç"]);
-    assert_eq!(check_ranges("ny", "İnce çay"), vec!["n", "y"]);
-    assert_eq!(check_ranges("i", "İ"), vec!["İ"]);
-}
-
-#[test]
-fn matching_ignores_case_and_diacritics() {
-    assert_eq!(check_ranges("prilis", "Příliš"), vec!["P", "ř", "í", "l", "i", "š"]);
-    assert_eq!(check_ranges("ZL", "žluťoučký"), vec!["ž", "l"]);
-    assert_eq!(check_ranges("ay", "Çay"), vec!["a", "y"]);
-}
-
-#[test]
-fn a_needle_that_does_not_fit_matches_nothing() {
-    assert!(find_all_subsequences("xyz", "İstanbul").is_empty());
-    assert!(find_all_subsequences("ba", "abc").is_empty());
-    assert_eq!(find_all_subsequences("", "İstanbul"), vec![]);
-}
-
-struct Named(&'static str);
-impl Searchable for Named {
-    fn id(&self) -> &str {
-        self.0
-    }
-    fn name(&self) -> &str {
-        self.0
-    }
-}
-
-#[test]
-fn ranking_prefers_the_tighter_match_and_survives_wide_chars() {
-    let items = [Named("Sıla"), Named("İstanbul"), Named("Sokak Lambası")];
-    assert_eq!(
-        search_ranked_indices(&items, "sla", false)
-            .into_iter()
-            .map(|i| items[i].0)
-            .collect::<Vec<_>>(),
-        vec!["Sıla", "Sokak Lambası"]
-    );
-    assert_eq!(search_ranked_indices(&items, "ist", false), vec![1]);
+    // too narrow for a single char
+    assert_eq!(wrap_to_width("東京", 1), vec!["東京"]);
 }
 
 use crate::helpers::{playlist_add_diff, summarize_names};
@@ -222,71 +181,4 @@ fn name_lists_stay_short_enough_for_a_toast() {
     assert_eq!(summarize_names(&ids(&["a", "b", "c"])), "a, b, c");
     assert_eq!(summarize_names(&ids(&["a", "b", "c", "d"])), "a, b, c +1 more");
     assert_eq!(summarize_names(&ids(&["a", "b", "c", "d", "e", "f"])), "a, b, c +3 more");
-}
-
-fn matched(needle: &str, haystack: &str) -> String {
-    find_all_subsequences(needle, haystack)
-        .into_iter()
-        .map(|(start, end)| &haystack[start..end])
-        .collect()
-}
-
-#[test]
-fn prefers_the_literal_text_over_earlier_scattered_letters() {
-    let text = "Tracks of an info log, configured";
-    let ranges = find_all_subsequences("config", text);
-    let start = text.find("configured").unwrap();
-    assert_eq!(ranges.first().unwrap().0, start);
-    assert_eq!(ranges.last().unwrap().1, start + "config".len());
-}
-
-#[test]
-fn scattered_matches_are_pulled_tight() {
-    let text = "axxaxb";
-    assert_eq!(find_all_subsequences("ab", text), vec![(3, 4), (5, 6)]);
-}
-
-#[test]
-fn real_words_outrank_letters_scattered_through_a_description() {
-    let items = [
-        Named("Library: Media Segment Scan (Extracts or obtains media segments from MediaSegment enabled plugins.)"),
-        Named("Library: Download missing subtitles (Searches the internet for missing subtitles based on metadata configuration.)"),
-        Named("Last.fm: Import Last.fm Loved Tracks (Import favourite tracks for each user with Last.fm accounted configured)"),
-        Named("Maintenance: Clean Activity Log (Deletes activity log entries older than the configured age.)"),
-        Named("Maintenance: Optimize database (Compacts database and truncates free space. Running this task after scanning the library or doing other changes)"),
-        Named("Maintenance: Migrate Trickplay Image Location (Moves existing trickplay files according to the library settings.)"),
-        Named("Application: Update Plugins (Downloads and installs updates for plugins that are configured to update automatically.)"),
-        Named("Library: Refresh upcoming and missing episodes (TheMovieDb) (Checks TheMovieDb for newly announced episodes and creates virtual entries)"),
-    ];
-    let order = search_ranked_indices(&items, "config", false);
-    assert_eq!(order[..4], [1, 2, 3, 6]);
-    assert!(order.len() > 4);
-}
-
-#[test]
-fn abbreviations_still_find_what_they_abbreviate() {
-    for (needle, name) in [
-        ("gbl", "Gruvbox Light"),
-        ("rhcp", "Red Hot Chili Peppers"),
-        ("dsotm", "Dark Side of the Moon"),
-        ("wywh", "Wish You Were Here"),
-        ("pf", "Pink Floyd"),
-    ] {
-        assert!(!find_all_subsequences(needle, name).is_empty(), "{needle} in {name}");
-    }
-}
-
-#[test]
-fn a_tight_match_is_found_past_a_wide_one() {
-    let text = "g.................b.................l and then gbl";
-    assert_eq!(matched("gbl", text), "gbl");
-    let start = text.rfind("gbl").unwrap();
-    assert_eq!(find_all_subsequences("gbl", text)[0].0, start);
-}
-
-#[test]
-fn a_tight_fuzzy_match_is_found_past_a_wide_one() {
-    let text = "g.................b.................l and g.b.l";
-    let ranges = find_all_subsequences("gbl", text);
-    assert_eq!(ranges[0].0, text.rfind("g.b.l").unwrap());
 }

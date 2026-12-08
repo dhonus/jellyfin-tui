@@ -13,7 +13,7 @@ use crate::{
         },
         extension::DownloadStatus,
     },
-    sort,
+    text,
     tui::App,
 };
 use std::borrow::Cow;
@@ -24,12 +24,13 @@ use crate::database::extension::{
     set_favorite_artist, set_favorite_playlist, set_favorite_track,
 };
 use crate::discography::{self, DiscographyView};
-pub(crate) use crate::helpers::{search_ranked_indices, search_ranked_refs};
 use crate::mpv::SeekFlag;
 use crate::select::SelectPane;
+pub(crate) use crate::text::{search_ranked_indices, search_ranked_refs};
 
+use crate::helpers::playlist_track_key;
 pub(crate) use crate::helpers::Selectable;
-use crate::helpers::{normalize_for_search, playlist_track_key, Searchable};
+use crate::text::Searchable;
 use crokey::{key, KeyCombination};
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind};
 use indexmap::IndexMap;
@@ -2154,20 +2155,13 @@ impl App {
 
                         let selected = self.state.selected_artist.selected().unwrap_or(0);
                         let current_idx = indices[selected];
-                        let current_char = sort::strip_article(&self.artists[current_idx].name)
-                            .chars()
-                            .next()
-                            .unwrap_or_default()
-                            .to_ascii_lowercase();
+                        let current = text::initial(&self.artists[current_idx].name);
 
-                        if let Some((next_pos, _)) =
-                            indices.iter().enumerate().skip(selected + 1).find(|(_, &i)| {
-                                sort::strip_article(&self.artists[i].name)
-                                    .chars()
-                                    .next()
-                                    .map(|c| c.to_ascii_lowercase())
-                                    != Some(current_char)
-                            })
+                        if let Some((next_pos, _)) = indices
+                            .iter()
+                            .enumerate()
+                            .skip(selected + 1)
+                            .find(|(_, &i)| text::initial(&self.artists[i].name) != current)
                         {
                             self.artist_select_by_index(next_pos);
                         }
@@ -2211,20 +2205,13 @@ impl App {
 
                     let selected = self.state.selected_album.selected().unwrap_or(0);
                     let current_idx = indices[selected];
-                    let current_char = sort::strip_article(&self.albums[current_idx].name)
-                        .chars()
-                        .next()
-                        .unwrap_or_default()
-                        .to_ascii_lowercase();
+                    let current = text::initial(&self.albums[current_idx].name);
 
-                    if let Some((next_pos, _)) =
-                        indices.iter().enumerate().skip(selected + 1).find(|(_, &i)| {
-                            sort::strip_article(&self.albums[i].name)
-                                .chars()
-                                .next()
-                                .map(|c| c.to_ascii_lowercase())
-                                != Some(current_char)
-                        })
+                    if let Some((next_pos, _)) = indices
+                        .iter()
+                        .enumerate()
+                        .skip(selected + 1)
+                        .find(|(_, &i)| text::initial(&self.albums[i].name) != current)
                     {
                         self.album_select_by_index(next_pos);
                     }
@@ -2252,17 +2239,11 @@ impl App {
 
                     let selected = self.state.selected_playlist.selected().unwrap_or(0);
                     let current_idx = indices[selected];
-                    let current_char = self.playlists[current_idx]
-                        .name
-                        .chars()
-                        .next()
-                        .unwrap_or_default()
-                        .to_ascii_lowercase();
+                    let current = text::fold(&self.playlists[current_idx].name).chars().next();
 
                     if let Some((next_pos, _)) =
                         indices.iter().enumerate().skip(selected + 1).find(|(_, &i)| {
-                            self.playlists[i].name.chars().next().map(|c| c.to_ascii_lowercase())
-                                != Some(current_char)
+                            text::fold(&self.playlists[i].name).chars().next() != current
                         })
                     {
                         self.playlist_select_by_index(next_pos);
@@ -2298,20 +2279,14 @@ impl App {
 
                         let selected = self.state.selected_artist.selected().unwrap_or(0);
                         let current_idx = indices[selected];
-                        let current_char = sort::strip_article(&self.artists[current_idx].name)
-                            .chars()
-                            .next()
-                            .unwrap_or_default()
-                            .to_ascii_lowercase();
+                        let current = text::initial(&self.artists[current_idx].name);
 
-                        if let Some((prev_pos, _)) =
-                            indices.iter().enumerate().take(selected).rev().find(|(_, &i)| {
-                                sort::strip_article(&self.artists[i].name)
-                                    .chars()
-                                    .next()
-                                    .map(|c| c.to_ascii_lowercase())
-                                    != Some(current_char)
-                            })
+                        if let Some((prev_pos, _)) = indices
+                            .iter()
+                            .enumerate()
+                            .take(selected)
+                            .rev()
+                            .find(|(_, &i)| text::initial(&self.artists[i].name) != current)
                         {
                             self.artist_select_by_index(prev_pos);
                         }
@@ -2371,20 +2346,14 @@ impl App {
 
                     let selected = self.state.selected_album.selected().unwrap_or(0);
                     let current_idx = indices[selected];
-                    let current_char = sort::strip_article(&self.albums[current_idx].name)
-                        .chars()
-                        .next()
-                        .unwrap_or_default()
-                        .to_ascii_lowercase();
+                    let current = text::initial(&self.albums[current_idx].name);
 
-                    if let Some((prev_pos, _)) =
-                        indices.iter().enumerate().take(selected).rev().find(|(_, &i)| {
-                            sort::strip_article(&self.albums[i].name)
-                                .chars()
-                                .next()
-                                .map(|c| c.to_ascii_lowercase())
-                                != Some(current_char)
-                        })
+                    if let Some((prev_pos, _)) = indices
+                        .iter()
+                        .enumerate()
+                        .take(selected)
+                        .rev()
+                        .find(|(_, &i)| text::initial(&self.albums[i].name) != current)
                     {
                         self.album_select_by_index(prev_pos);
                     }
@@ -2412,17 +2381,11 @@ impl App {
 
                     let selected = self.state.selected_playlist.selected().unwrap_or(0);
                     let current_idx = indices[selected];
-                    let current_char = self.playlists[current_idx]
-                        .name
-                        .chars()
-                        .next()
-                        .unwrap_or_default()
-                        .to_ascii_lowercase();
+                    let current = text::fold(&self.playlists[current_idx].name).chars().next();
 
                     if let Some((prev_pos, _)) =
                         indices.iter().enumerate().take(selected).rev().find(|(_, &i)| {
-                            self.playlists[i].name.chars().next().map(|c| c.to_ascii_lowercase())
-                                != Some(current_char)
+                            text::fold(&self.playlists[i].name).chars().next() != current
                         })
                     {
                         self.playlist_select_by_index(prev_pos);
@@ -3887,17 +3850,16 @@ impl App {
     }
 
     async fn global_search_perform(&mut self) {
+        let term = text::fold(&self.search_term);
+
         let artists = self
             .original_artists
             .iter()
-            .filter(|a| {
-                normalize_for_search(&a.name).contains(&normalize_for_search(&self.search_term))
-            })
+            .filter(|a| text::fold(&a.name).contains(&term))
             .cloned()
             .collect::<Vec<Artist>>();
         self.search_result_artists = artists;
-        self.search_result_artists
-            .sort_by(|a: &Artist, b: &Artist| sort::compare(&a.name, &b.name));
+        self.search_result_artists.sort_by_cached_key(|a| text::sort_key(&a.name));
 
         self.state.selected_search_artist.select(Some(0));
         self.state.search_artist_scroll_state =
@@ -3906,13 +3868,11 @@ impl App {
         let albums = self
             .original_albums
             .iter()
-            .filter(|a| {
-                normalize_for_search(&a.name).contains(&normalize_for_search(&self.search_term))
-            })
+            .filter(|a| text::fold(&a.name).contains(&term))
             .cloned()
             .collect::<Vec<Album>>();
         self.search_result_albums = albums;
-        self.search_result_albums.sort_by(|a: &Album, b: &Album| sort::compare(&a.name, &b.name));
+        self.search_result_albums.sort_by_cached_key(|a| text::sort_key(&a.name));
 
         self.state.selected_search_album.select(Some(0));
         self.state.search_album_scroll_state =

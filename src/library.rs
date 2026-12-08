@@ -17,7 +17,8 @@ use crate::tui::App;
 use crate::{helpers, keyboard::*};
 
 use crate::config::LyricsVisibility;
-use crate::helpers::{find_all_subsequences, format_release_date, PlayerLayout};
+use crate::helpers::{format_release_date, PlayerLayout};
+use crate::text::find_all_subsequences;
 use ratatui::{
     prelude::*,
     widgets::*,

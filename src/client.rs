@@ -8,7 +8,7 @@ HTTP client for Jellyfin API
 
 use crate::config::AuthEntry;
 use crate::database::extension::DownloadStatus;
-use crate::helpers::Searchable;
+use crate::text::Searchable;
 use crate::themes::dialoguer::DialogTheme;
 use chrono::Datelike;
 

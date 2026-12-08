@@ -2,8 +2,8 @@
 //! by the subsystem they cover. discography_view and play_range test the row/model mapping and
 //! play-range resolution of album collapsing; popup tests the queue track popup; select tests the
 //! generic select-mode state machine; left_pane tests the scrolling window the panes are built
-//! from and the ellipsis that marks a clipped row. All of it is pure functions or plain state
-//! mutation, so none of it needs a terminal, server or mpv handle.
+//! from and the ellipsis that marks a clipped row; text tests name folding and search. All of it is pure functions or plain state mutation, so none of it needs a
+//! terminal, server or mpv handle.
 
 mod album_column;
 mod album_groups;
@@ -11,11 +11,13 @@ mod client;
 mod discography_view;
 mod helpers;
 mod left_pane;
+mod offline_search;
 mod play_range;
 mod playlist_duplicates;
 mod popup;
 mod select;
 mod sort;
+mod text;
 mod theme;
 
 use crate::client::DiscographySong;

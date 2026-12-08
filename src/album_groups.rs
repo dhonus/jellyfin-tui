@@ -5,7 +5,7 @@ use crate::client::{Album, DiscographySong};
 use crate::database::extension::get_album_tracks;
 use crate::helpers::{LogErr, Selectable};
 use crate::keyboard::{Action, ActiveSection};
-use crate::sort;
+use crate::text;
 use crate::tui::App;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -193,7 +193,7 @@ pub fn group_rows(
     groups.sort_by(|(a, a_count), (b, b_count)| {
         let by_label = match (a, b) {
             (AlbumFacet::Year(a), AlbumFacet::Year(b)) => a.cmp(b),
-            _ => sort::compare(&a.label().to_lowercase(), &b.label().to_lowercase()),
+            _ => text::compare(&a.label(), &b.label()),
         };
         match sort {
             GroupSort::Ascending => by_label,
@@ -294,15 +294,11 @@ impl App {
 
     /// Album after album, by artist then release. Uncached albums are fetched in batches.
     pub async fn album_group_tracks(&self, facet: &AlbumFacet) -> Vec<DiscographySong> {
-        let artist = |album: &Album| {
-            album.album_artists.first().map(|a| a.name.to_lowercase()).unwrap_or_default()
-        };
         let mut albums: Vec<&Album> =
             self.original_albums.iter().filter(|a| facet.matches(a)).collect();
-        albums.sort_by(|a, b| {
-            sort::compare(&artist(a), &artist(b))
-                .then_with(|| a.premiere_date.cmp(&b.premiere_date))
-                .then_with(|| sort::compare(&a.name.to_lowercase(), &b.name.to_lowercase()))
+        albums.sort_by_cached_key(|&album| {
+            let artist = album.album_artists.first().map(|a| text::sort_key(&a.name));
+            (artist.unwrap_or_default(), &album.premiere_date, text::sort_key(&album.name))
         });
 
         let mut by_album: HashMap<String, Vec<DiscographySong>> = HashMap::new();

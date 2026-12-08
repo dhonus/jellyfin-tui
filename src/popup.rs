@@ -12,12 +12,12 @@ use crate::database::database::{
 };
 use crate::database::extension::set_selected_libraries;
 use crate::helpers::{
-    find_all_subsequences, iso8601_now, playlist_add_diff, playlist_track_key,
-    selected_playlist_media_ids, summarize_names, AlbumCollapseMode, LogErr, PlayerLayout,
-    Searchable, Selectable, State, Symbols,
+    iso8601_now, playlist_add_diff, playlist_track_key, selected_playlist_media_ids,
+    summarize_names, AlbumCollapseMode, LogErr, PlayerLayout, Selectable, State, Symbols,
 };
 use crate::keyboard::{search_ranked_indices, search_ranked_refs, Action};
 use crate::select::SelectPane;
+use crate::text::{find_all_subsequences, Searchable};
 use crate::themes::theme::Theme;
 use crate::{
     client::{Artist, Playlist, ScheduledTask},
@@ -3268,7 +3268,8 @@ impl crate::tui::App {
             // sized to the widest row of the whole menu, so filtering doesn't make it jump;
             // the title and search line count too since they sit in the border
             let cursor_width = Line::from(cursor.as_str()).width();
-            let search_width = "Searching: ".len() + self.popup_search_term.chars().count();
+            let search_width =
+                "Searching: ".len() + Line::from(self.popup_search_term.as_str()).width();
             let content = options
                 .iter()
                 .map(|o| Line::from(o.label.as_str()).width() + cursor_width)

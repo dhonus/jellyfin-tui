@@ -1,7 +1,7 @@
 use crate::client::{Album, Artist};
 use crate::helpers::{Preferences, Symbols};
 use crate::popup::{sort_of, PopupCommand, PopupMenu};
-use crate::sort::compare_album_artist;
+use crate::text::{album_artist_key, initial, sort_key};
 use crate::tui::Sort;
 
 fn album(name: &str, artists: &[&str]) -> Album {
@@ -22,7 +22,7 @@ fn album(name: &str, artists: &[&str]) -> Album {
 #[test]
 fn album_artist_sort_uses_only_the_first_artist() {
     let mut albums = [album("First", &["Zebra", "Alpha"]), album("Second", &["Beta"])];
-    albums.sort_by(compare_album_artist);
+    albums.sort_by_cached_key(album_artist_key);
     assert_eq!(albums.map(|a| a.name), ["Second", "First"]);
 }
 
@@ -34,18 +34,38 @@ fn album_artist_sort_ignores_case_and_breaks_ties_by_album_name() {
         album("Aardvark", &["Alpha"]),
         album("Earlier title", &["Beta"]),
     ];
-    albums.sort_by(compare_album_artist);
+    albums.sort_by_cached_key(album_artist_key);
     assert_eq!(albums.map(|a| a.name), ["Aardvark", "The beta", "zoo", "Earlier title"]);
 }
 
 #[test]
 fn album_artist_sort_puts_missing_artists_last_and_sorts_their_titles() {
     let mut albums = [album("Beta", &[]), album("Zebra", &["Zebra"]), album("alpha", &[])];
-    albums.sort_by(compare_album_artist);
+    albums.sort_by_cached_key(album_artist_key);
     assert_eq!(albums.map(|a| a.name), ["Zebra", "alpha", "Beta"]);
     let mut empty: Vec<Album> = vec![];
-    empty.sort_by(compare_album_artist);
+    empty.sort_by_cached_key(album_artist_key);
     assert!(empty.is_empty());
+}
+
+#[test]
+fn sorting_ignores_case_and_accents() {
+    let mut names =
+        ["Zebra", "Édith Piaf", "eagles", "The Doors", "Ólafur Arnalds", "abba", "Čechomor"];
+    names.sort_by_cached_key(|name| sort_key(name));
+    assert_eq!(
+        names,
+        ["abba", "Čechomor", "The Doors", "eagles", "Édith Piaf", "Ólafur Arnalds", "Zebra"]
+    );
+}
+
+#[test]
+fn initial_skips_the_article() {
+    assert_eq!(initial("Édith Piaf"), initial("eagles"));
+    assert_eq!(initial("The Doors"), Some('d'));
+    assert_eq!(initial(" An Album"), Some('a'));
+    assert_eq!(initial("A"), Some('a'));
+    assert_eq!(initial(""), None);
 }
 
 #[test]

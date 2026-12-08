@@ -129,7 +129,7 @@ impl App {
     /// What's left for the name column once the cursor, figure, scrollbar and gaps take theirs.
     pub(crate) fn left_name_width(&self, inner: Rect, trailing_width: usize) -> usize {
         (inner.width as usize)
-            .saturating_sub(self.selector().chars().count() + trailing_width + 1 + 2)
+            .saturating_sub(Line::from(self.selector()).width() + trailing_width + 1 + 2)
     }
 
     /// Header row for the left-hand lists.

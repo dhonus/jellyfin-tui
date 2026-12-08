@@ -1913,7 +1913,6 @@ dependencies = [
  "random-string",
  "ratatui",
  "ratatui-image",
- "regex",
  "reqwest",
  "serde",
  "serde_json",
@@ -1923,6 +1922,7 @@ dependencies = [
  "tokio",
  "tokio-tungstenite",
  "unicode-normalization",
+ "unicode-segmentation",
  "unicode-truncate 3.0.0",
  "url",
 ]

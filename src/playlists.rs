@@ -79,7 +79,7 @@ impl App {
                     ));
                 }
 
-                let all_subsequences = crate::helpers::find_all_subsequences(
+                let all_subsequences = crate::text::find_all_subsequences(
                     &self.state.playlists_search_term,
                     &playlist.name,
                 );
@@ -191,7 +191,7 @@ impl App {
                 let select_mode = self.select.is_active_in(SelectPane::Playlist);
                 let is_selected = select_mode
                     && self.select.is_selected(&crate::helpers::playlist_track_key(track));
-                let all_subsequences = crate::helpers::find_all_subsequences(
+                let all_subsequences = crate::text::find_all_subsequences(
                     &self.state.playlist_tracks_search_term,
                     &track.name,
                 );

@@ -1,10 +1,11 @@
 use crate::client::Playlist;
-use crate::helpers::{search_ranked_refs, Searchable, State, Symbols};
+use crate::helpers::{State, Symbols};
 use crate::keyboard::ActiveSection;
 use crate::popup::{
     filter_options, is_track_root, open_queue_track_popup, section_row, selectable_row,
     PopupAction, PopupCommand, PopupMenu, PopupState, HEADING, MULTI, NONE,
 };
+use crate::text::{search_ranked_refs, Searchable};
 use crate::themes::theme::Theme;
 use crate::tui::Song;
 

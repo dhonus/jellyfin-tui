@@ -25,16 +25,15 @@ use crate::database::extension::{
 };
 use crate::discography::DiscographyView;
 use crate::help::{build_tab_labels, render_help_modal};
-use crate::helpers::{
-    search_ranked_indices, AlbumCollapseMode, AsyncLoad, LogErr, Preferences, State, Symbols,
-};
+use crate::helpers::{AlbumCollapseMode, AsyncLoad, LogErr, Preferences, State, Symbols};
 use crate::keyboard::{try_load_keymap, Action, ActiveSection, ActiveTab, Selectable};
 use crate::mpv::MpvHandle;
 use crate::popup::PopupState;
 use crate::select::SelectMode;
+use crate::text::search_ranked_indices;
 use crate::themes::dialoguer::DialogTheme;
 use crate::themes::theme::Theme;
-use crate::{helpers, sort};
+use crate::{helpers, text};
 
 /// A type alias for the terminal type used in this application
 pub type Tui = Terminal<CrosstermBackend<Stdout>>;
@@ -1192,13 +1191,9 @@ impl App {
         }
         self.playlists = self.original_playlists.clone();
 
-        self.artists.sort_by(|a, b| {
-            sort::compare(&a.name.to_ascii_lowercase(), &b.name.to_ascii_lowercase())
-        });
-        self.albums.sort_by(|a, b| {
-            sort::compare(&a.name.to_ascii_lowercase(), &b.name.to_ascii_lowercase())
-        });
-        self.playlists.sort_by_key(|a| a.name.to_ascii_lowercase());
+        self.artists.sort_by_cached_key(|a| text::sort_key(&a.name));
+        self.albums.sort_by_cached_key(|a| text::sort_key(&a.name));
+        self.playlists.sort_by_cached_key(|a| text::fold(&a.name));
 
         match self.preferences.artist_filter {
             Filter::FavoritesFirst => {
@@ -1289,8 +1284,8 @@ impl App {
                         non_favorites.sort_by(|a, b| b.premiere_date.cmp(&a.premiere_date));
                     }
                     Sort::AlbumArtist => {
-                        favorites.sort_by(sort::compare_album_artist);
-                        non_favorites.sort_by(sort::compare_album_artist);
+                        favorites.sort_by_cached_key(text::album_artist_key);
+                        non_favorites.sort_by_cached_key(text::album_artist_key);
                     }
                     Sort::Duration => {
                         favorites.sort_by_key(|a| std::cmp::Reverse(a.run_time_ticks));
@@ -1323,7 +1318,7 @@ impl App {
                         self.albums.sort_by(|a, b| b.premiere_date.cmp(&a.premiere_date));
                     }
                     Sort::AlbumArtist => {
-                        self.albums.sort_by(sort::compare_album_artist);
+                        self.albums.sort_by_cached_key(text::album_artist_key);
                     }
                     Sort::Duration => {
                         self.albums.sort_by_key(|a| std::cmp::Reverse(a.run_time_ticks));
@@ -1479,9 +1474,7 @@ impl App {
             };
 
             // presort by name to have a consistent order when the release date is the same
-            albums.sort_by(|a, b| {
-                a.songs[0].album.to_ascii_lowercase().cmp(&b.songs[0].album.to_ascii_lowercase())
-            });
+            albums.sort_by_cached_key(|a| text::fold(&a.songs[0].album));
             albums.sort_by_cached_key(|a| std::cmp::Reverse(release(a)));
 
             match self.preferences.tracks_sort {
@@ -1496,10 +1489,10 @@ impl App {
                     albums.shuffle(&mut rng);
                 }
                 Sort::Title => {
-                    albums.sort_by(|a, b| a.songs[0].album.cmp(&b.songs[0].album));
+                    albums.sort_by_cached_key(|a| text::fold(&a.songs[0].album));
                 }
                 Sort::TitleDesc => {
-                    albums.sort_by(|a, b| b.songs[0].album.cmp(&a.songs[0].album));
+                    albums.sort_by_cached_key(|a| std::cmp::Reverse(text::fold(&a.songs[0].album)));
                 }
                 Sort::Duration => {
                     albums.sort_by_key(|al| al.songs.iter().map(|s| s.run_time_ticks).sum::<u64>());
