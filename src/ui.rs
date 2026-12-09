@@ -118,40 +118,54 @@ impl App {
         if width == 0 {
             return Text::default();
         }
+        Text::from(
+            text.lines
+                .into_iter()
+                .map(|line| Self::ellipsize_line(line, width))
+                .collect::<Vec<_>>(),
+        )
+    }
 
-        let lines = text
-            .lines
-            .into_iter()
-            .map(|line| {
-                if line.width() <= width {
-                    return line;
-                }
-                let budget = width - 1; // the ellipsis takes one
-                let mut spans: Vec<Span<'a>> = vec![];
-                let mut used = 0;
-                let mut last_style = Style::default();
+    /// `name` then `trail` in `width` columns
+    pub(crate) fn ellipsize_with_trail<'a>(
+        name: Line<'a>,
+        trail: Line<'a>,
+        width: usize,
+    ) -> Line<'a> {
+        let name = Self::ellipsize_line(name, width.saturating_sub(trail.width().min(width / 5)));
+        let trail = Self::ellipsize_line(trail, width.saturating_sub(name.width()));
+        Line::from([name.spans, trail.spans].concat())
+    }
 
-                for span in line.spans {
-                    last_style = span.style;
-                    if used + span.width() <= budget {
-                        used += span.width();
-                        spans.push(span);
-                        continue;
-                    }
-                    let (kept, _) = span.content.unicode_truncate(budget - used);
-                    if !kept.is_empty() {
-                        let kept = kept.to_string();
-                        spans.push(Span::styled(kept, span.style));
-                    }
-                    break;
-                }
+    pub(crate) fn ellipsize_line<'a>(line: Line<'a>, width: usize) -> Line<'a> {
+        if line.width() <= width {
+            return line;
+        }
+        if width == 0 {
+            return Line::default();
+        }
+        let budget = width - 1; // the ellipsis takes one
+        let mut spans: Vec<Span<'a>> = vec![];
+        let mut used = 0;
+        let mut last_style = Style::default();
 
-                spans.push(Span::styled("…", last_style));
-                Line::from(spans)
-            })
-            .collect::<Vec<_>>();
+        for span in line.spans {
+            last_style = span.style;
+            if used + span.width() <= budget {
+                used += span.width();
+                spans.push(span);
+                continue;
+            }
+            let (kept, _) = span.content.unicode_truncate(budget - used);
+            if !kept.is_empty() {
+                let kept = kept.to_string();
+                spans.push(Span::styled(kept, span.style));
+            }
+            break;
+        }
 
-        Text::from(lines)
+        spans.push(Span::styled("…", last_style));
+        Line::from(spans)
     }
 
     /// What's left for the name column once the cursor, figure, scrollbar and gaps take theirs.

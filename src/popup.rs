@@ -444,10 +444,29 @@ fn grouped(groups: Vec<(&str, Vec<PopupAction>)>) -> Vec<PopupAction> {
     rows
 }
 
+fn radio(symbols: &Symbols, on: bool) -> &str {
+    if on {
+        &symbols.radio_on
+    } else {
+        &symbols.radio_off
+    }
+}
+
 /// An entry of a one-of-many menu, dotted when it's the active one.
 fn choice(symbols: &Symbols, label: &str, action: PopupCommand, on: bool) -> PopupAction {
-    let radio = if on { &symbols.radio_on } else { &symbols.radio_off };
-    PopupAction::new(format!("{} {}", radio, label), action, if on { CURRENT } else { NONE })
+    let flags = if on { CURRENT } else { NONE };
+    PopupAction::new(format!("{} {}", radio(symbols, on), label), action, flags)
+}
+
+/// An on/off setting, dotted while on.
+fn toggle(
+    symbols: &Symbols,
+    label: &str,
+    action: PopupCommand,
+    on: bool,
+    flags: Flags,
+) -> PopupAction {
+    PopupAction::new(format!("{} {}", radio(symbols, on), label), action, flags)
 }
 
 fn sorts(symbols: &Symbols, sort: Sort, entries: Vec<(&str, PopupCommand)>) -> Vec<PopupAction> {
@@ -839,21 +858,20 @@ impl PopupMenu {
                 vec![radio("Album artwork", false), radio("Track artwork", true)]
             }
             PopupMenu::GlobalPlayerLayout { layout, crop_cover } => {
-                let radio = |label, option: PlayerLayout| {
+                let layout_choice = |label, option: PlayerLayout| {
                     choice(symbols, label, PopupCommand::SetPlayerLayout(option), *layout == option)
                 };
-                let mut actions = vec![radio("Large cover art", PlayerLayout::LargeCover)];
+                let mut actions = vec![layout_choice("Large cover art", PlayerLayout::LargeCover)];
                 if layout.large_cover() {
-                    let check = if *crop_cover { &symbols.checked } else { &symbols.unchecked };
                     actions.push(PopupAction::new(
-                        format!("   {} Crop cover to fit the pane", check),
+                        format!("   {} Crop cover to fit the pane", radio(symbols, *crop_cover)),
                         PopupCommand::ToggleCropCover,
                         NONE,
                     ));
                 }
                 actions.extend([
-                    radio("Medium", PlayerLayout::Medium),
-                    radio("Compact", PlayerLayout::Compact),
+                    layout_choice("Medium", PlayerLayout::Medium),
+                    layout_choice("Compact", PlayerLayout::Compact),
                 ]);
                 actions
             }
@@ -934,7 +952,7 @@ impl PopupMenu {
                     PopupCommand::Type,
                     ONLINE,
                 ),
-                PopupAction::new(format!("Public: {}", public), PopupCommand::Toggle, ONLINE),
+                toggle(symbols, "Public", PopupCommand::Toggle, *public, ONLINE),
                 PopupAction::new("Create", PopupCommand::Create, ONLINE),
                 PopupAction::new("Cancel", PopupCommand::Cancel, ONLINE),
             ],
@@ -1008,9 +1026,11 @@ impl PopupMenu {
                             PopupCommand::AlbumCollapseSettings,
                             NONE,
                         ),
-                        PopupAction::new(
-                            format!("Album covers ({})", if *album_covers { "on" } else { "off" }),
+                        toggle(
+                            symbols,
+                            "Album covers",
                             PopupCommand::ToggleAlbumCovers,
+                            *album_covers,
                             NONE,
                         ),
                     ],
@@ -1420,12 +1440,24 @@ impl crate::tui::App {
     }
 
     async fn apply_popup_selection(&mut self) {
-        let searching = !self.popup_search_term.is_empty();
+        // the row's action, to find it again once the search is gone
+        let applied = (!self.popup_search_term.is_empty())
+            .then(|| self.popup.selected.selected())
+            .flatten()
+            .and_then(|row| self.popup.displayed_options.get(row))
+            .map(|o| format!("{:?}", o.action));
         self.apply_action().await;
         self.popup_search_term.clear();
         self.locally_searching = false;
-        if searching {
-            self.select_current();
+        if let Some(applied) = applied {
+            // the row just used if the menu stayed, else the new menu's active choice
+            let row = self.popup.current_menu.as_ref().and_then(|menu| {
+                self.visible_options(menu).iter().position(|o| format!("{:?}", o.action) == applied)
+            });
+            match row {
+                Some(row) => self.popup.selected.select(Some(row)),
+                None => self.select_current(),
+            }
         }
     }
 
@@ -1969,12 +2001,18 @@ impl crate::tui::App {
     }
     async fn apply_track_action(&mut self, action: &PopupCommand, menu: PopupMenu) -> Option<()> {
         match menu {
-            PopupMenu::TrackRoot { track, .. } => match action {
+            PopupMenu::TrackRoot { track, transcoding, now_playing_name, .. } => match action {
                 PopupCommand::ToggleAlbumCovers => {
                     self.preferences.album_covers = !self.preferences.album_covers;
                     let _ = self.preferences.save().log_err("save preferences");
                     self.prefetch_album_covers();
-                    self.close_popup();
+                    // stays open, rebuilt so the dot moves
+                    self.popup.current_menu = Some(PopupMenu::TrackRoot {
+                        track,
+                        transcoding,
+                        now_playing_name,
+                        album_covers: self.preferences.album_covers,
+                    });
                 }
                 PopupCommand::AlbumCollapseSettings => {
                     self.open_choices(PopupMenu::TrackCollapseAlbums {

@@ -363,7 +363,10 @@ impl App {
         if group_view {
             trailing_width = trailing_width.max("Albums".len());
         }
-        let name_width = self.left_name_width(album_block_inner, trailing_width);
+        let text_width = self.left_name_width(album_block_inner, trailing_width);
+        // albums get an artist column, a group row has none
+        let artist_width = if group_view { 0 } else { text_width * 3 / 10 };
+        let name_width = text_width.saturating_sub(if group_view { 0 } else { artist_width + 1 });
 
         let items_len = albums.len();
         let (window, mut view_state) = Self::visible_window(
@@ -392,9 +395,9 @@ impl App {
                     Style::default().fg(color)
                 };
 
-                let mut item = Text::default();
+                let mut name = Line::default();
                 if album.user_data.is_favorite {
-                    item.push_span(Span::styled(
+                    name.push_span(Span::styled(
                         format!("{} ", self.symbols.favorite),
                         Style::default().fg(self.theme.primary_color),
                     ));
@@ -403,31 +406,29 @@ impl App {
                 // underline the matching search subsequence ranges
                 let matches = find_all_subsequences(&self.state.albums_search_term, &album.name);
                 for span in ui::highlight_matches(&album.name, &matches, base_style) {
-                    item.push_span(span);
+                    name.push_span(span);
                 }
 
                 let dim = Style::default().fg(self.theme.resolve(&self.theme.foreground_dim));
-                if !crate::album_groups::is_group_row(&album.id) {
+                let mut cells = vec![Cell::from(Self::ellipsize_line(name, name_width))];
+                if !group_view {
                     let artists = album
                         .album_artists
                         .iter()
                         .map(|a| a.name.as_str())
                         .collect::<Vec<&str>>()
                         .join(", ");
-                    item.push_span(Span::styled(
-                        format!(" {} {}", self.symbols.separator, artists),
-                        dim,
-                    ));
+                    cells.push(Cell::from(Self::ellipsize_line(
+                        Line::from(Span::styled(artists, dim)),
+                        artist_width,
+                    )));
                 }
-
-                Row::new(vec![
-                    Cell::from(Self::ellipsize(item, name_width)),
-                    Cell::from(
-                        Text::from(self.album_trailing_figure(album))
-                            .alignment(Alignment::Right)
-                            .style(dim),
-                    ),
-                ])
+                cells.push(Cell::from(
+                    Text::from(self.album_trailing_figure(album))
+                        .alignment(Alignment::Right)
+                        .style(dim),
+                ));
+                Row::new(cells)
             })
             .collect::<Vec<Row>>();
 
@@ -470,11 +471,14 @@ impl App {
             );
         }
 
-        let widths = vec![
-            Constraint::Percentage(100),
+        let mut widths = vec![Constraint::Percentage(100)];
+        if !group_view {
+            widths.push(Constraint::Length(artist_width as u16));
+        }
+        widths.extend([
             Constraint::Length(trailing_width as u16),
             Constraint::Length(1), // scrollbar compensation
-        ];
+        ]);
 
         let mut list = Table::new(items, widths)
             .block(album_block)
@@ -616,12 +620,15 @@ impl App {
         let start = offset.min(total);
         let end = start.saturating_add(height).saturating_add(1).min(total);
 
+        // short of the cursor, and the scrollbar with a gap before it
+        let width = (queue_block.inner(area).width as usize)
+            .saturating_sub(Line::from(self.selector()).width() + 2);
         let items = self.state.queue[start..end]
             .iter()
             .enumerate()
             .map(|(row, song)| {
                 let index = start + row;
-                let mut text = Text::default();
+                let mut text = Line::default();
 
                 if song.is_in_queue {
                     text.push_span(Span::styled(
@@ -658,14 +665,12 @@ impl App {
 
                 text.push_span(Span::styled(song.name.as_str(), Style::default().fg(main_fg)));
 
-                let artist_list = song.artists.join(", ");
-
-                text.push_span(Span::styled(
-                    format!(" {} {}", self.symbols.separator, artist_list),
+                let artists = Line::from(Span::styled(
+                    format!(" {} {}", self.symbols.separator, song.artists.join(", ")),
                     Style::default().fg(artist_fg),
                 ));
 
-                ListItem::new(text)
+                ListItem::new(Self::ellipsize_with_trail(text, artists, width))
             })
             .collect::<Vec<ListItem>>();
 
@@ -700,9 +705,14 @@ impl App {
             return;
         }
 
-        let remaining_queue_duration = helpers::format_ticks(
-            self.state.queue.iter().skip(current).map(|s| s.run_time_ticks).sum::<u64>(),
-        );
+        // counts down through the playing track
+        let after: u64 = self.state.queue.iter().skip(current + 1).map(|s| s.run_time_ticks).sum();
+        let playing = self.state.queue.get(current).map_or(0.0, |s| {
+            (s.run_time_ticks as f64 / 10_000_000.0 - self.state.current_playback_state.position)
+                .max(0.0)
+        });
+        let remaining_queue_duration =
+            helpers::format_seconds(after / 10_000_000 + playing.ceil() as u64);
 
         let list = List::new(items)
             .block(

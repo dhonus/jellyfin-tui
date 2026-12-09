@@ -450,7 +450,7 @@ pub struct Symbols {
     /// Multi-select markers in popups (select libraries, shuffle filters).
     pub checked: String,
     pub unchecked: String,
-    /// Single-choice markers in popups (album collapsing, cover art source).
+    /// Single-choice and on/off markers in popups (album collapsing, album covers).
     pub radio_on: String,
     pub radio_off: String,
 }

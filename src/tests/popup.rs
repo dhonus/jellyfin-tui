@@ -355,3 +355,19 @@ fn a_group_filtered_empty_loses_its_heading() {
     let rows = filter_options(menu.options(&Symbols::default()), &menu, true, false);
     assert_eq!(headings(&rows), ["Now playing", "Track", "Settings"]);
 }
+
+#[test]
+fn album_covers_shows_its_state_as_a_dot() {
+    let symbols = Symbols::default();
+    for (on, dot) in [(true, &symbols.radio_on), (false, &symbols.radio_off)] {
+        let PopupMenu::TrackRoot { track, transcoding, now_playing_name, .. } =
+            discography_popup(false)
+        else {
+            unreachable!()
+        };
+        let menu = PopupMenu::TrackRoot { track, transcoding, now_playing_name, album_covers: on };
+        let rows = menu.options(&symbols);
+        let row = rows.iter().find(|r| matches!(r.action, PopupCommand::ToggleAlbumCovers));
+        assert_eq!(row.unwrap().label.trim(), format!("{} Album covers", dot));
+    }
+}
