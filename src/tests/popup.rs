@@ -101,6 +101,7 @@ fn every_root_menu_offers_a_multi_action() {
                 transcoding: false,
                 now_playing_name: None,
                 album_covers: false,
+                album_dividers: false,
             },
         ),
         (
@@ -174,6 +175,7 @@ fn a_live_selection_filters_a_root_to_its_multi_actions() {
         transcoding: false,
         now_playing_name: None,
         album_covers: false,
+        album_dividers: false,
     };
 
     let shown = filter_options(root.options(&symbols), &root, false, true);
@@ -324,7 +326,13 @@ fn discography_popup(header: bool) -> PopupMenu {
     if header {
         track.id = format!("{}album", crate::discography::ALBUM_HEADER_PREFIX);
     }
-    PopupMenu::TrackRoot { track, transcoding: false, now_playing_name: None, album_covers: false }
+    PopupMenu::TrackRoot {
+        track,
+        transcoding: false,
+        now_playing_name: None,
+        album_covers: false,
+        album_dividers: false,
+    }
 }
 
 fn headings(rows: &[PopupAction]) -> Vec<&str> {
@@ -357,7 +365,7 @@ fn a_group_filtered_empty_loses_its_heading() {
 }
 
 #[test]
-fn album_covers_shows_its_state_as_a_dot() {
+fn the_album_toggles_show_their_state_as_a_dot() {
     let symbols = Symbols::default();
     for (on, dot) in [(true, &symbols.radio_on), (false, &symbols.radio_off)] {
         let PopupMenu::TrackRoot { track, transcoding, now_playing_name, .. } =
@@ -365,9 +373,25 @@ fn album_covers_shows_its_state_as_a_dot() {
         else {
             unreachable!()
         };
-        let menu = PopupMenu::TrackRoot { track, transcoding, now_playing_name, album_covers: on };
+        let menu = PopupMenu::TrackRoot {
+            track,
+            transcoding,
+            now_playing_name,
+            album_covers: on,
+            album_dividers: !on,
+        };
         let rows = menu.options(&symbols);
-        let row = rows.iter().find(|r| matches!(r.action, PopupCommand::ToggleAlbumCovers));
-        assert_eq!(row.unwrap().label.trim(), format!("{} Album covers", dot));
+        let label = |is: fn(&PopupCommand) -> bool| {
+            rows.iter().find(|r| is(&r.action)).unwrap().label.trim().to_string()
+        };
+        let other = if on { &symbols.radio_off } else { &symbols.radio_on };
+        assert_eq!(
+            label(|c| matches!(c, PopupCommand::ToggleAlbumCovers)),
+            format!("{dot} Album covers")
+        );
+        assert_eq!(
+            label(|c| matches!(c, PopupCommand::ToggleAlbumDividers)),
+            format!("{other} Album dividers")
+        );
     }
 }

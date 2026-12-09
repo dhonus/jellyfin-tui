@@ -919,6 +919,7 @@ impl App {
             vec![]
         };
 
+        let mut ruled_gaps: Vec<usize> = vec![];
         let items = rows[window.clone()]
             .iter()
             .zip(window.clone())
@@ -1007,31 +1008,69 @@ impl App {
                             .not_bold(),
                         );
                     }
-                    let mut title_cell = Cell::from(title)
-                        .column_span(if show_album_column { 2 } else { 1 })
-                        .fg(header_fg);
                     if plays_current {
-                        title_cell = title_cell.italic();
+                        title = title.italic();
                     }
-                    cells.push(title_cell);
-                    if show_disc {
-                        cells.push(Cell::from(""));
+                    let rule = (self.preferences.album_dividers
+                        && !self.collapsed_albums.contains(album_id))
+                    .then(|| {
+                        // cells clip it to their width
+                        Span::from("─".repeat(table_inner.width as usize))
+                            .fg(self.theme.resolve(&self.theme.foreground_dim))
+                            .not_bold()
+                            .not_italic()
+                    });
+                    if let Some(rule) = &rule {
+                        title.push_span(" ");
+                        title.push_span(rule.clone());
                     }
-                    if self.client.is_some() {
-                        cells.push(Cell::from(download_status));
+
+                    // disc, ⇊, ♥, ♪, Plays: marks get their own cell, the rule spans the rest
+                    let download =
+                        (!download_status.is_empty()).then(|| Cell::from(download_status));
+                    let favorite = track.user_data.is_favorite.then(|| {
+                        Cell::from(self.symbols.favorite.as_str()).fg(self.theme.primary_color)
+                    });
+                    let columns = [
+                        (show_disc, None),
+                        (self.client.is_some(), download),
+                        (true, favorite),
+                        (show_lyrics_column, None),
+                        (true, None),
+                    ];
+                    let mut pending = Some(Cell::from(title).fg(header_fg));
+                    let mut span = if show_album_column { 2 } else { 1 };
+                    for (_, mark) in columns.into_iter().filter(|(shown, _)| *shown) {
+                        match (mark, &rule) {
+                            (None, Some(rule)) => {
+                                pending.get_or_insert_with(|| Cell::from(rule.clone()));
+                                span += 1;
+                            }
+                            (mark, _) => {
+                                if let Some(cell) = pending.take() {
+                                    cells.push(cell.column_span(span));
+                                }
+                                cells.push(mark.unwrap_or_default());
+                                span = 0;
+                            }
+                        }
                     }
-                    cells.push(
-                        Cell::from(if track.user_data.is_favorite {
-                            &self.symbols.favorite
-                        } else {
-                            ""
-                        })
-                        .style(Style::default().fg(self.theme.primary_color)),
-                    );
-                    if show_lyrics_column {
-                        cells.push(Cell::from(""));
+                    if let Some(cell) = pending {
+                        cells.push(cell.column_span(span));
                     }
-                    cells.push(Cell::from("")); // Plays
+
+                    let slack = max_duration_len.saturating_sub(duration.len());
+                    let duration = match rule.filter(|_| slack > 0) {
+                        Some(rule) => {
+                            ruled_gaps.push(row - window.start);
+                            Line::from(vec![
+                                Span::styled("─".repeat(slack - 1), rule.style),
+                                Span::from(" "),
+                                Span::from(duration),
+                            ])
+                        }
+                        None => Line::from(duration),
+                    };
                     cells.push(Cell::from(Text::from(duration).alignment(Alignment::Right)).bold());
 
                     let mut row = Row::new(cells)
@@ -1237,8 +1276,42 @@ impl App {
 
         frame.render_widget(Clear, center[0]);
         frame.render_stateful_widget(table, center[0], &mut view_state);
+
+        self.render_rule_gaps(
+            frame,
+            table_inner,
+            &ruled_gaps,
+            &row_lines[..whole_rows],
+            max_duration_len as u16,
+        );
+
         if covers {
             self.render_album_covers(frame, table_inner, cover_width, cover_slots, &row_lines);
+        }
+    }
+
+    /// The rule across the column gap before the duration, which no cell reaches.
+    fn render_rule_gaps(
+        &self,
+        frame: &mut Frame,
+        area: Rect,
+        rows: &[usize],
+        row_lines: &[usize],
+        duration_width: u16,
+    ) {
+        // scrollbar compensation, gap, duration, gap
+        let Some(x) = area.right().checked_sub(2 + 1 + duration_width + 1) else {
+            return;
+        };
+        let dim = Style::default().fg(self.theme.resolve(&self.theme.foreground_dim));
+        for &row in rows {
+            let Some(&line) = row_lines.get(row) else {
+                continue;
+            };
+            let y = area.y + 1 + line as u16;
+            if y < area.bottom() {
+                frame.buffer_mut().set_string(x, y, "─", dim);
+            }
         }
     }
 

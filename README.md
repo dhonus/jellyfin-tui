@@ -571,7 +571,7 @@ collapsed, or auto (collapses artists with more than 5 albums).
 
 ![album-collapsing](.github/album_collapsing.png)
 
-The same popup toggles album covers beside the discography (needs `art`).
+The same popup toggles album covers beside the discography (needs `art`) and the divider after each album title.
 
 ## Zen Mode
 

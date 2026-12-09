@@ -1419,6 +1419,13 @@ impl App {
                     return;
                 };
                 let view = self.track_view();
+                if view.track(&self.tracks, row).is_some_and(|t| t.is_album_header()) {
+                    let start = album_start_row(&view, &self.tracks, row);
+                    if start != row {
+                        self.select_track_row(start);
+                        return;
+                    }
+                }
                 let next_header = view
                     .rows()
                     .iter()

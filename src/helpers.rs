@@ -568,6 +568,10 @@ pub struct Preferences {
     #[serde(default)]
     pub album_covers: bool,
 
+    /// A rule from each album header's title out to its duration.
+    #[serde(default = "Preferences::default_album_dividers")]
+    pub album_dividers: bool,
+
     #[serde(default)]
     pub transcoding: bool,
 
@@ -662,6 +666,7 @@ impl Preferences {
             player_layout: None,
             crop_cover: Self::default_crop_cover(),
             album_covers: false,
+            album_dividers: Self::default_album_dividers(),
             track_based_art: false,
 
             transcoding: false,
@@ -708,6 +713,10 @@ impl Preferences {
     }
 
     fn default_crop_cover() -> bool {
+        true
+    }
+
+    fn default_album_dividers() -> bool {
         true
     }
 
