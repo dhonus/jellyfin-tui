@@ -1757,11 +1757,6 @@ impl crate::tui::App {
                 }
                 PopupCommand::ToggleCropCover => {
                     self.preferences.crop_cover = !self.preferences.crop_cover;
-                    if self.preferences.crop_cover {
-                        self.cover_art_fitted = None;
-                    } else {
-                        self.reset_cover_fit();
-                    }
                     let _ = self.preferences.save().log_err("save preferences");
                     self.popup.current_menu = Some(PopupMenu::GlobalPlayerLayout {
                         layout: self.preferences.player_layout(),

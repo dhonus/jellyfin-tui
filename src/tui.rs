@@ -277,6 +277,8 @@ pub struct App {
     config_watcher: crate::config::ConfigWatcher,
     pub auto_color: bool, // grab color from cover art (coolest feature ever omg)
     pub border_type: BorderType,
+    /// Round the corners of cover art.
+    pub(crate) rounded_art: bool,
 
     pub original_artists: Vec<Artist>,     // all artists
     pub original_albums: Vec<Album>,       // all albums
@@ -319,8 +321,8 @@ pub struct App {
     pub cover_art_path: String,
     /// Kept decoded so a refit doesn't re-read the file.
     pub cover_art_source: Option<image::DynamicImage>,
-    /// The cell box `cover_art` was cropped for. `None` means uncropped.
-    pub cover_art_fitted: Option<(u16, u16)>,
+    /// The cells `cover_art` was shaped for, and whether it fills them.
+    pub cover_art_fitted: Option<(Size, bool)>,
     pub(crate) cover_art_dir: String,
     /// Discography album covers.
     pub(crate) album_covers: crate::cover_art::AlbumCovers,
@@ -574,6 +576,7 @@ impl App {
             config_watcher,
             auto_color: false,
             border_type: BorderType::default(),
+            rounded_art: true,
 
             original_artists,
             original_albums,
@@ -1005,6 +1008,12 @@ impl App {
             Some(false) => BorderType::Plain,
             _ => BorderType::Rounded,
         };
+        // follows the borders unless set apart
+        self.rounded_art = config
+            .get("rounded_art")
+            .or(config.get("rounded_corners"))
+            .and_then(|b| b.as_bool())
+            .unwrap_or(true);
 
         self.lyrics_visibility = config
             .get("lyrics")

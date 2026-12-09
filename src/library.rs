@@ -191,20 +191,10 @@ impl App {
         // built before `cover_art` is borrowed mutably below
         let block = self.pane_block(false).title(self.pane_title("Artwork", false));
         let chunk_area = block.inner(outer_area);
-        if self.preferences.crop_cover {
-            self.refit_cover(chunk_area.as_size());
-        }
-
-        let fitted = self.cover_art_fitted;
-        let Some(cover_art) = self.cover_art.as_mut() else {
+        let resize =
+            if self.preferences.crop_cover { Resize::Crop(None) } else { Resize::Scale(None) };
+        let Some((img_area, cover_art)) = self.fit_cover(chunk_area.as_size(), resize) else {
             return whole;
-        };
-
-        // a cropped cover was fitted to this box; working it out again binds on the wrong
-        // axis and rounds a cell up
-        let img_area = match fitted {
-            Some((width, height)) => Size::new(width, height),
-            None => cover_art.size_for(Resize::Scale(None), chunk_area.as_size()),
         };
 
         let block_height = img_area.height + 2;
@@ -223,8 +213,7 @@ impl App {
             width: img_area.width,
             height: img_area.height,
         };
-        let image = StatefulImage::default().resize(Resize::Scale(None));
-        frame.render_stateful_widget(image, centered, cover_art);
+        frame.render_stateful_widget(StatefulImage::default(), centered, cover_art);
 
         layout
     }
@@ -1275,7 +1264,9 @@ impl App {
             }
             let whole = Size::new(width, slot.rows as u16);
             let shown = slot.shown.start as u16..slot.shown.end as u16;
-            let Some(image) = self.album_covers.get(album_id, edge, whole, shown, picker) else {
+            let Some(image) =
+                self.album_covers.get(album_id, edge, whole, shown, picker, self.rounded_art)
+            else {
                 continue;
             };
             frame.render_stateful_widget(
@@ -1636,9 +1627,8 @@ impl App {
         .split(inner);
 
         if art_width > 0 {
-            if let Some(art) = self.cover_art.as_mut() {
-                let slot = columns[0];
-                let size = art.size_for(Resize::Fit(None), slot.as_size());
+            let slot = columns[0];
+            if let Some((size, art)) = self.fit_cover(slot.as_size(), Resize::Fit(None)) {
                 let centered = Rect {
                     x: slot.x + slot.width.saturating_sub(size.width) / 2,
                     y: slot.y + slot.height.saturating_sub(size.height) / 2,
@@ -1765,9 +1755,8 @@ impl App {
         .split(inner);
 
         if art_width > 0 {
-            if let Some(art) = self.cover_art.as_mut() {
-                let slot = columns[0];
-                let size = art.size_for(Resize::Fit(None), slot.as_size());
+            let slot = columns[0];
+            if let Some((size, art)) = self.fit_cover(slot.as_size(), Resize::Fit(None)) {
                 let centered = Rect {
                     x: slot.x + slot.width.saturating_sub(size.width) / 2,
                     y: slot.y + slot.height.saturating_sub(size.height) / 2,
@@ -1941,8 +1930,6 @@ impl App {
 
     pub fn render_zen(&mut self, frame: &mut Frame) {
         let area = frame.area();
-        let current_song = self.state.queue.get(self.state.current_playback_state.current_index);
-
         let has_cover = self.cover_art.is_some();
 
         let has_lyrics =
@@ -1991,20 +1978,20 @@ impl App {
                 height: cover_area.height.saturating_sub(margin * 2),
             };
 
-            if let Some(cover_art) = self.cover_art.as_mut() {
-                let img_size =
-                    cover_art.size_for(Resize::Scale(None), Size::new(inset.width, inset.height));
+            if let Some((img_size, cover_art)) =
+                self.fit_cover(Size::new(inset.width, inset.height), Resize::Scale(None))
+            {
                 let centered = Rect {
                     x: inset.x + (inset.width.saturating_sub(img_size.width)) / 2,
                     y: inset.y + (inset.height.saturating_sub(img_size.height)) / 2,
                     width: img_size.width,
                     height: img_size.height,
                 };
-                let image = StatefulImage::default().resize(Resize::Scale(None));
-                frame.render_stateful_widget(image, centered, cover_art);
+                frame.render_stateful_widget(StatefulImage::default(), centered, cover_art);
             }
         }
 
+        let current_song = self.state.queue.get(self.state.current_playback_state.current_index);
         let lines: Vec<Line> = match current_song {
             Some(song) => {
                 let title = Line::from(vec![

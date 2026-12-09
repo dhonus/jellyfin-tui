@@ -221,6 +221,8 @@ symbols:
   editing: "E:"
 
 rounded_corners: true
+# Round the corners of cover art. Follows rounded_corners unless set.
+rounded_art: true
 
 # jellyfin arbitrarily limits the bitrate of transcoded audio to 256kbps, so aac@256 is the best you can do
 transcoding:

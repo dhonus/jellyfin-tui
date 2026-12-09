@@ -13,8 +13,9 @@ use dirs::data_dir;
 use image::imageops::FilterType;
 use ratatui::layout::Size;
 use ratatui::style::Color;
-use ratatui_image::picker::Picker;
+use ratatui_image::picker::{Picker, ProtocolType};
 use ratatui_image::protocol::StatefulProtocol;
+use ratatui_image::{FontSize, Resize};
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::PathBuf;
@@ -57,6 +58,7 @@ impl AlbumCovers {
         cells: Size,
         shown: Range<u16>,
         picker: &Picker,
+        rounded: bool,
     ) -> Option<&mut StatefulProtocol> {
         if !self.covers.contains_key(album_id) {
             self.covers.insert(album_id.to_string(), None);
@@ -74,7 +76,12 @@ impl AlbumCovers {
         // refit only when the box or the cut changes
         let key = (pixels, shown.clone());
         if fitted.as_ref().is_none_or(|(fitted_to, _)| *fitted_to != key) {
-            let mut image = source.resize_to_fill(pixels.0, pixels.1, FilterType::Triangle);
+            // half blocks are two pixels a cell, too coarse to shape
+            let mut image = if picker.protocol_type() == ProtocolType::Halfblocks {
+                source.resize_to_fill(pixels.0, pixels.1, FilterType::Triangle)
+            } else {
+                shelved(source, pixels, font.height as u32, corner_radius(picker, rounded))
+            };
             if shown != (0..cells.height) {
                 let row = font.height as u32;
                 image =
@@ -124,6 +131,93 @@ impl AlbumCovers {
     }
 }
 
+/// `source` filled into `pixels` with a sliver cut off the top and bottom, scaled to the `cell`
+/// height, so stacked covers stand apart. Corners rounded to `radius`.
+pub(crate) fn shelved(
+    source: &image::DynamicImage,
+    (width, height): (u32, u32),
+    cell: u32,
+    radius: u32,
+) -> image::DynamicImage {
+    let gap = (cell / 16).max(1);
+    let mut inner = source
+        .resize_to_fill(width, height.saturating_sub(2 * gap).max(1), FilterType::Triangle)
+        .to_rgba8();
+    round_corners(&mut inner, radius);
+    let mut image = image::RgbaImage::new(width, height);
+    image::imageops::replace(&mut image, &inner, 0, gap as i64);
+    image.into()
+}
+
+/// `source` in `pixels`: filling them if `fill`, else fitted inside and centred. Corners rounded
+/// to `radius`.
+pub(crate) fn framed(
+    source: &image::DynamicImage,
+    (width, height): (u32, u32),
+    fill: bool,
+    radius: u32,
+) -> image::DynamicImage {
+    let mut inner = if fill {
+        source.resize_to_fill(width, height, FilterType::Triangle)
+    } else {
+        source.resize(width, height, FilterType::Triangle)
+    }
+    .to_rgba8();
+    round_corners(&mut inner, radius);
+    let mut image = image::RgbaImage::new(width, height);
+    let x = width.saturating_sub(inner.width()) / 2;
+    let y = height.saturating_sub(inner.height()) / 2;
+    image::imageops::replace(&mut image, &inner, x as i64, y as i64);
+    image.into()
+}
+
+/// Every cover's corner radius in pixels: none unless `rounded`, or where half blocks are too
+/// coarse to round.
+fn corner_radius(picker: &Picker, rounded: bool) -> u32 {
+    if !rounded || picker.protocol_type() == ProtocolType::Halfblocks {
+        return 0;
+    }
+    (picker.font_size().height as u32 / 6).max(1)
+}
+
+/// Whole cells nearest `source`'s aspect within `available`, so a crop to them loses under
+/// half a row or column.
+fn crop_cells(source: &image::DynamicImage, font: FontSize, available: Size) -> Option<Size> {
+    let (source_width, source_height) = (source.width(), source.height());
+    let width = available.width.min(
+        ((source_width * font.height as u32) as f32 / (source_height * font.width as u32) as f32
+            * available.height as f32)
+            .round() as u16,
+    );
+    let pixel_width = width as u32 * font.width as u32;
+    let height = ((pixel_width * source_height) as f32 / (source_width * font.height as u32) as f32)
+        .round()
+        .max(1.0) as u16;
+    (width > 0).then_some(Size::new(width, height))
+}
+
+/// Fades the corners out along a quarter circle, antialiased.
+fn round_corners(image: &mut image::RgbaImage, radius: u32) {
+    let (width, height) = image.dimensions();
+    let radius = radius.min(width / 2).min(height / 2);
+    let r = radius as f32;
+    for y in 0..radius {
+        for x in 0..radius {
+            let distance = (r - x as f32 - 0.5).hypot(r - y as f32 - 0.5);
+            let coverage = (r - distance + 0.5).clamp(0.0, 1.0);
+            if coverage == 1.0 {
+                continue;
+            }
+            for (x, y) in
+                [(x, y), (width - 1 - x, y), (x, height - 1 - y), (width - 1 - x, height - 1 - y)]
+            {
+                let alpha = &mut image.get_pixel_mut(x, y).0[3];
+                *alpha = (*alpha as f32 * coverage) as u8;
+            }
+        }
+    }
+}
+
 /// Album ids with a cover file in `dir`.
 pub(crate) fn covers_on_disk(dir: &std::path::Path) -> HashSet<String> {
     let Ok(files) = std::fs::read_dir(dir) else {
@@ -163,6 +257,7 @@ impl App {
         self.picker = Some(picker);
         // fitted for the old picker
         self.album_covers.clear();
+        self.cover_art_fitted = None;
     }
 
     pub(crate) fn poll_album_covers(&mut self) {
@@ -279,7 +374,7 @@ impl App {
                 }
             }
         }
-        self.reset_cover_fit();
+        self.cover_art_fitted = None;
     }
 
     async fn get_cover_art(
@@ -493,56 +588,33 @@ impl App {
         }
     }
 
-    /// Rebuild the cover cropped to whole cells. The box rounds to the nearest cell rather
-    /// than up, so under half a row or column is lost.
-    pub(crate) fn refit_cover(&mut self, available: Size) {
-        let (Some(picker), Some(source)) = (self.picker.as_ref(), self.cover_art_source.as_ref())
-        else {
-            return;
-        };
+    /// The cover shaped for `available` cells, and the cells it takes; rebuilt only when they
+    /// change. `Resize::Crop` fills whole cells and cuts the overflow, `Fit` and `Scale` fit
+    /// inside as they do.
+    pub(crate) fn fit_cover(
+        &mut self,
+        available: Size,
+        resize: Resize,
+    ) -> Option<(Size, &mut StatefulProtocol)> {
+        let (picker, source) = (self.picker.as_ref()?, self.cover_art_source.as_ref()?);
         let font = picker.font_size();
-        let (source_width, source_height) = (source.width(), source.height());
-        if source_width == 0 || source_height == 0 || font.width == 0 || font.height == 0 {
-            return;
+        if source.width() == 0 || source.height() == 0 || font.width == 0 || font.height == 0 {
+            return None;
         }
-
-        let width = available.width.min(
-            ((source_width * font.height as u32) as f32
-                / (source_height * font.width as u32) as f32
-                * available.height as f32)
-                .round() as u16,
-        );
-        let pixel_width = width as u32 * font.width as u32;
-        let height = ((pixel_width * source_height) as f32
-            / (source_width * font.height as u32) as f32)
-            .round()
-            .max(1.0) as u16;
-        if width == 0 || height == 0 {
-            return;
-        }
-        if self.cover_art_fitted == Some((width, height)) {
-            return;
-        }
-
-        let pixel_height = height as u32 * font.height as u32;
-        // rounded away from the box's aspect: a pixel over costs a whole cell to `ceil`
-        let (crop_width, crop_height) = if source_width * pixel_height > source_height * pixel_width
-        {
-            ((source_height * pixel_width).div_ceil(pixel_height).min(source_width), source_height)
+        let fill = matches!(resize, Resize::Crop(_));
+        let cells = if fill {
+            crop_cells(source, font, available)?
         } else {
-            (source_width, (source_width * pixel_height / pixel_width).max(1))
+            resize.size_for(source, font, available)
         };
-        let cropped = source.crop_imm(
-            (source_width - crop_width) / 2,
-            (source_height - crop_height) / 2,
-            crop_width,
-            crop_height,
-        );
-
-        if let Some(picker) = self.picker.as_mut() {
-            self.cover_art = Some(picker.new_resize_protocol(cropped));
-            self.cover_art_fitted = Some((width, height));
+        if self.cover_art_fitted != Some((cells, fill)) {
+            let pixels =
+                (cells.width as u32 * font.width as u32, cells.height as u32 * font.height as u32);
+            let radius = corner_radius(picker, self.rounded_art);
+            self.cover_art = Some(picker.new_resize_protocol(framed(source, pixels, fill, radius)));
+            self.cover_art_fitted = Some((cells, fill));
         }
+        Some((cells, self.cover_art.as_mut()?))
     }
 
     pub(crate) fn clear_cover_art(&mut self) {
@@ -550,13 +622,5 @@ impl App {
         self.cover_art_source = None;
         self.cover_art_fitted = None;
         self.cover_art_path.clear();
-    }
-
-    pub(crate) fn reset_cover_fit(&mut self) {
-        self.cover_art_fitted = None;
-        if let (Some(picker), Some(source)) = (self.picker.as_mut(), self.cover_art_source.as_ref())
-        {
-            self.cover_art = Some(picker.new_resize_protocol(source.clone()));
-        }
     }
 }
