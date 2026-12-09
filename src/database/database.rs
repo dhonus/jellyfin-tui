@@ -104,10 +104,37 @@ pub struct DownloadItem {
 
 #[derive(Debug)]
 pub enum DownloadCommand {
-    Track { track: Box<DiscographySong>, playlist_id: Option<String> },
-    Tracks { tracks: Vec<DiscographySong> },
-    CoverArt { item_id: String },
-    AlbumCovers { album_ids: Vec<String> },
+    Track {
+        track: Box<DiscographySong>,
+        playlist_id: Option<String>,
+    },
+    Tracks {
+        tracks: Vec<DiscographySong>,
+    },
+    CoverArt {
+        item_id: String,
+    },
+    AlbumCovers {
+        album_ids: Vec<String>,
+        // stop early if different artist opened
+        fetch: CoverFetch,
+    },
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct CoverFetch {
+    current: Arc<std::sync::atomic::AtomicU64>,
+    pub generation: u64,
+}
+
+impl CoverFetch {
+    pub fn next(&mut self) {
+        self.generation = self.current.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    }
+
+    pub fn cancelled(&self) -> bool {
+        self.current.load(std::sync::atomic::Ordering::Relaxed) != self.generation
+    }
 }
 
 #[derive(Debug)]
@@ -376,10 +403,13 @@ pub async fn t_database(
                                 }
                             }
                             // only successes are reported: a failure isn't news to the player
-                            DownloadCommand::AlbumCovers { album_ids } => {
+                            DownloadCommand::AlbumCovers { album_ids, fetch } => {
                                 let dir = crate::config::cover_dir(&client.server_id);
                                 let on_disk = tokio::task::spawn_blocking(move || crate::cover_art::covers_on_disk(&dir)).await.unwrap_or_default();
                                 for item_id in album_ids.into_iter().filter(|id| !on_disk.contains(id)) {
+                                    if fetch.cancelled() {
+                                        break;
+                                    }
                                     if client.download_cover_art(&item_id).await.log_dbg("download album cover").is_ok() {
                                         let _ = tx.send(Status::CoverArtDownloaded { item_id: Some(item_id) }).await.log_dbg("status album cover");
                                     }

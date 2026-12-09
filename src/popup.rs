@@ -166,6 +166,7 @@ pub enum PopupMenu {
         transcoding: bool,
         now_playing_name: Option<String>,
         album_covers: bool,
+        album_cover_rows: u16,
         album_dividers: bool,
     },
     QueueTrackRoot {
@@ -975,6 +976,7 @@ impl PopupMenu {
                 transcoding,
                 now_playing_name,
                 album_covers,
+                album_cover_rows,
                 album_dividers,
             } => {
                 // on a header these act on the whole album
@@ -1036,7 +1038,11 @@ impl PopupMenu {
                         ),
                         toggle(
                             symbols,
-                            "Album covers",
+                            &if *album_covers {
+                                format!("Album covers, {album_cover_rows} rows (+/-)")
+                            } else {
+                                "Album covers".to_string()
+                            },
                             PopupCommand::ToggleAlbumCovers,
                             *album_covers,
                             NONE,
@@ -1434,6 +1440,28 @@ impl crate::tui::App {
                         minutes: new_minutes,
                         sleep_timer_enabled: *sleep_timer_enabled,
                     });
+                }
+                let on_covers_row = self
+                    .popup
+                    .selected
+                    .selected()
+                    .and_then(|row| self.popup.displayed_options.get(row))
+                    .is_some_and(|o| matches!(o.action, PopupCommand::ToggleAlbumCovers));
+                if let Some(PopupMenu::TrackRoot { album_covers: true, album_cover_rows, .. }) =
+                    self.popup.current_menu.as_mut().filter(|_| on_covers_row)
+                {
+                    let rows = album_cover_rows.saturating_add_signed(delta.signum() as i16);
+                    let rows = rows.clamp(
+                        *crate::helpers::Preferences::ALBUM_COVER_ROWS.start(),
+                        *crate::helpers::Preferences::ALBUM_COVER_ROWS.end(),
+                    );
+                    if rows != *album_cover_rows {
+                        *album_cover_rows = rows;
+                        self.preferences.album_cover_rows = rows;
+                        let _ = self.preferences.save().log_err("save preferences");
+                        self.album_covers.clear();
+                        self.dirty_clear = true;
+                    }
                 }
                 if let Some(PopupMenu::TrackCollapseAlbums { mode, cutoff }) =
                     &self.popup.current_menu
@@ -2031,6 +2059,7 @@ impl crate::tui::App {
                         transcoding,
                         now_playing_name,
                         album_covers: self.preferences.album_covers,
+                        album_cover_rows: self.preferences.album_cover_rows,
                         album_dividers: self.preferences.album_dividers,
                     });
                 }
@@ -3091,6 +3120,7 @@ impl crate::tui::App {
                                 .get(self.state.current_playback_state.current_index)
                                 .map(|s| s.name.clone()),
                             album_covers: self.preferences.album_covers,
+                            album_cover_rows: self.preferences.album_cover_rows,
                             album_dividers: self.preferences.album_dividers,
                         });
                         self.popup.selected.select_first();

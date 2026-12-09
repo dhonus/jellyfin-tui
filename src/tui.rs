@@ -362,6 +362,8 @@ pub struct App {
     pub playlist_load: AsyncLoad,
     // debounced background refresh: (artist_id, queued_at)
     pub pending_discography_update: Option<(String, Instant)>,
+    // debounced album cover fetch: (album_ids, queued_at)
+    pub pending_album_covers: Option<(Vec<String>, Instant)>,
     // debounced network fetch for uncached lists: only actually spawned once settled
     // here for a moment, so rapid opens (e.g. fast auto_browse scrolling) can't fire a
     // burst of requests the server ends up processing even if we cancel them client-side
@@ -646,6 +648,7 @@ impl App {
             album_load: AsyncLoad::default(),
             playlist_load: AsyncLoad::default(),
             pending_discography_update: None,
+            pending_album_covers: None,
             pending_discography_fetch: None,
             pending_album_fetch: None,
             pending_playlist_fetch: None,
@@ -2478,6 +2481,22 @@ impl App {
                     .send(Command::Update(UpdateCommand::Discography { artist_id }))
                     .await
                     .log_dbg("queue discography update");
+            }
+        }
+
+        if self
+            .pending_album_covers
+            .as_ref()
+            .is_some_and(|(_, queued_at)| queued_at.elapsed() >= Self::UPDATE_DEBOUNCE)
+        {
+            if let Some((album_ids, _)) = self.pending_album_covers.take() {
+                let fetch = self.album_covers.fetch.clone();
+                let command =
+                    Command::Download(crate::database::database::DownloadCommand::AlbumCovers {
+                        album_ids,
+                        fetch,
+                    });
+                let _ = self.db.cmd_tx.try_send(command).log_dbg("queue album covers");
             }
         }
 

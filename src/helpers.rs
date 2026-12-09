@@ -567,6 +567,8 @@ pub struct Preferences {
     /// Album covers beside the discography.
     #[serde(default)]
     pub album_covers: bool,
+    #[serde(default = "Preferences::default_album_cover_rows")]
+    pub album_cover_rows: u16,
 
     /// A rule from each album header's title out to its duration.
     #[serde(default = "Preferences::default_album_dividers")]
@@ -666,6 +668,7 @@ impl Preferences {
             player_layout: None,
             crop_cover: Self::default_crop_cover(),
             album_covers: false,
+            album_cover_rows: Self::default_album_cover_rows(),
             album_dividers: Self::default_album_dividers(),
             track_based_art: false,
 
@@ -718,6 +721,12 @@ impl Preferences {
 
     fn default_album_dividers() -> bool {
         true
+    }
+
+    pub const ALBUM_COVER_ROWS: std::ops::RangeInclusive<u16> = 3..=5;
+
+    fn default_album_cover_rows() -> u16 {
+        4
     }
 
     fn default_theme() -> String {

@@ -37,12 +37,13 @@ pub(crate) struct AlbumCovers {
     covers: HashMap<String, Option<Cover>>,
     tx: Sender<(String, Option<image::DynamicImage>)>,
     rx: Receiver<(String, Option<image::DynamicImage>)>,
+    pub(crate) fetch: crate::database::database::CoverFetch,
 }
 
 impl AlbumCovers {
     pub(crate) fn new(dir: &str) -> Self {
         let (tx, rx) = channel();
-        Self { dir: PathBuf::from(dir), covers: HashMap::new(), tx, rx }
+        Self { dir: PathBuf::from(dir), covers: HashMap::new(), tx, rx, fetch: Default::default() }
     }
 
     pub(crate) fn clear(&mut self) {
@@ -266,7 +267,6 @@ impl App {
         }
     }
 
-    /// Has the worker fetch the open discography's covers, and drops other artists'.
     pub(crate) fn prefetch_album_covers(&mut self) {
         if !self.preferences.album_covers || self.picker.is_none() {
             return;
@@ -278,9 +278,10 @@ impl App {
             .map(str::to_string)
             .collect::<Vec<_>>();
         self.album_covers.covers.retain(|id, _| ids.contains(id));
+        // stops the last artist's download now, not once this one is sent
+        self.album_covers.fetch.next();
         if self.client.is_some() {
-            let command = Command::Download(DownloadCommand::AlbumCovers { album_ids: ids });
-            let _ = self.db.cmd_tx.try_send(command).log_dbg("queue album covers");
+            self.pending_album_covers = Some((ids, tokio::time::Instant::now()));
         }
     }
 

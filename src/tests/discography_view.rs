@@ -2,8 +2,7 @@ use std::collections::HashSet;
 
 use super::{collapsed, model, visible_ids};
 use crate::discography::{
-    album_cover_slots, album_span, album_tracks, header_index, CoverSlot,
-    DiscographyView,
+    album_cover_slots, album_span, album_tracks, header_index, CoverSlot, DiscographyView,
 };
 
 fn sample() -> Vec<crate::client::DiscographySong> {

@@ -101,6 +101,7 @@ fn every_root_menu_offers_a_multi_action() {
                 transcoding: false,
                 now_playing_name: None,
                 album_covers: false,
+                album_cover_rows: 4,
                 album_dividers: false,
             },
         ),
@@ -175,6 +176,7 @@ fn a_live_selection_filters_a_root_to_its_multi_actions() {
         transcoding: false,
         now_playing_name: None,
         album_covers: false,
+        album_cover_rows: 4,
         album_dividers: false,
     };
 
@@ -331,6 +333,7 @@ fn discography_popup(header: bool) -> PopupMenu {
         transcoding: false,
         now_playing_name: None,
         album_covers: false,
+        album_cover_rows: 4,
         album_dividers: false,
     }
 }
@@ -378,6 +381,7 @@ fn the_album_toggles_show_their_state_as_a_dot() {
             transcoding,
             now_playing_name,
             album_covers: on,
+            album_cover_rows: 4,
             album_dividers: !on,
         };
         let rows = menu.options(&symbols);
@@ -387,7 +391,7 @@ fn the_album_toggles_show_their_state_as_a_dot() {
         let other = if on { &symbols.radio_off } else { &symbols.radio_on };
         assert_eq!(
             label(|c| matches!(c, PopupCommand::ToggleAlbumCovers)),
-            format!("{dot} Album covers")
+            format!("{dot} Album covers{}", if on { ", 4 rows (+/-)" } else { "" })
         );
         assert_eq!(
             label(|c| matches!(c, PopupCommand::ToggleAlbumDividers)),

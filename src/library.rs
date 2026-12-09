@@ -27,8 +27,6 @@ use ratatui::{
 };
 use ratatui_image::{Resize, StatefulImage};
 
-/// Height of a full album cover; it's square.
-const ALBUM_COVER_ROWS: u16 = 4;
 /// Cells left of the covers.
 const ALBUM_COVER_MARGIN: u16 = 2;
 /// Narrower panes get no covers.
@@ -883,7 +881,8 @@ impl App {
             && self.picker.is_some()
             && self.state.tracks_search_term.is_empty()
             && center[0].width >= ALBUM_COVER_MIN_PANE;
-        let cover_width = self.square_width(ALBUM_COVER_ROWS);
+        let cover_rows = self.preferences.album_cover_rows;
+        let cover_width = self.square_width(cover_rows);
         // covers sit in the padding, clear of the cursor bar
         let track_block = if covers {
             track_block.padding(Padding::left(ALBUM_COVER_MARGIN + cover_width + 1))
@@ -893,13 +892,14 @@ impl App {
 
         let (window, mut view_state) =
             Self::visible_window(&mut self.state.selected_track, rows.len(), body_height, 0);
+        // the window has a spare, partly drawn row
         let whole_rows = window.len().min(body_height);
         let cover_slots = if covers {
             crate::discography::album_cover_slots(
                 &self.tracks,
                 rows,
                 window.start..window.start + whole_rows,
-                ALBUM_COVER_ROWS as usize,
+                cover_rows as usize,
             )
         } else {
             vec![]
@@ -1060,9 +1060,7 @@ impl App {
                     };
                     cells.push(Cell::from(Text::from(duration).alignment(Alignment::Right)).bold());
 
-                    let mut row = Row::new(cells)
-                        .style(Style::default().fg(header_fg))
-                        .bold();
+                    let mut row = Row::new(cells).style(Style::default().fg(header_fg)).bold();
                     if let Some(album_header_background) =
                         self.theme.resolve_opt(&self.theme.album_header_background)
                     {
@@ -1272,7 +1270,7 @@ impl App {
         );
 
         if covers {
-            self.render_album_covers(frame, table_inner, cover_width, cover_slots);
+            self.render_album_covers(frame, table_inner, cover_width, cover_rows, cover_slots);
         }
     }
 
@@ -1304,14 +1302,14 @@ impl App {
         frame: &mut Frame,
         area: Rect,
         width: u16,
+        rows: u16,
         slots: Vec<crate::discography::CoverSlot>,
     ) {
         let Some(picker) = self.picker.as_ref() else {
             return;
         };
         let font = picker.font_size();
-        let edge =
-            (width as u32 * font.width as u32).max(ALBUM_COVER_ROWS as u32 * font.height as u32);
+        let edge = (width as u32 * font.width as u32).max(rows as u32 * font.height as u32);
 
         for slot in slots {
             let Some(album_id) = self.tracks[slot.header].header_album_id() else {
