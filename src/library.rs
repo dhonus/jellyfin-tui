@@ -1277,7 +1277,7 @@ impl App {
         frame.render_widget(Clear, center[0]);
         frame.render_stateful_widget(table, center[0], &mut view_state);
 
-        self.render_rule_gaps(
+        Self::render_rule_gaps(
             frame,
             table_inner,
             &ruled_gaps,
@@ -1292,7 +1292,6 @@ impl App {
 
     /// The rule across the column gap before the duration, which no cell reaches.
     fn render_rule_gaps(
-        &self,
         frame: &mut Frame,
         area: Rect,
         rows: &[usize],
@@ -1303,14 +1302,15 @@ impl App {
         let Some(x) = area.right().checked_sub(2 + 1 + duration_width + 1) else {
             return;
         };
-        let dim = Style::default().fg(self.theme.resolve(&self.theme.foreground_dim));
+        let buffer = frame.buffer_mut();
         for &row in rows {
             let Some(&line) = row_lines.get(row) else {
                 continue;
             };
             let y = area.y + 1 + line as u16;
-            if y < area.bottom() {
-                frame.buffer_mut().set_string(x, y, "─", dim);
+            if x > area.x && y < area.bottom() {
+                // a copy of the rule beside it, selection highlight and all
+                buffer[(x, y)] = buffer[(x - 1, y)].clone();
             }
         }
     }
