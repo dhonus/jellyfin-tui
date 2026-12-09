@@ -1,0 +1,68 @@
+name: aur
+
+on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+  workflow_dispatch:
+    inputs:
+      pkgrel:
+        description: "pkgrel"
+        default: "1"
+      dry_run:
+        description: "don't push, just show the diff"
+        type: boolean
+        default: false
+
+concurrency: aur
+
+jobs:
+  aur:
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    env:
+      PKGREL: ${{ inputs.pkgrel || '1' }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Read version
+        run: |
+          PKGVER=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$PKGVER" ]; then
+            echo "tag $GITHUB_REF_NAME doesn't match Cargo.toml version $PKGVER"
+            exit 1
+          fi
+          echo "PKGVER=$PKGVER" >> "$GITHUB_ENV"
+
+      - name: Set up
+        run: |
+          pacman -Syu --noconfirm --needed git openssh pacman-contrib
+          useradd -m builder
+          echo 'builder ALL=(ALL) NOPASSWD: ALL' > /etc/sudoers.d/builder
+          sudo -u builder git clone https://aur.archlinux.org/jellyfin-tui.git /home/builder/aur
+          git config --global --add safe.directory /home/builder/aur
+
+      - name: Update PKGBUILD
+        working-directory: /home/builder/aur
+        run: |
+          sed -i -e "s/^pkgver=.*/pkgver=$PKGVER/" -e "s/^pkgrel=.*/pkgrel=$PKGREL/" PKGBUILD
+          sudo -u builder updpkgsums
+          sudo -u builder makepkg --printsrcinfo > .SRCINFO
+          git diff
+
+      - name: Build
+        working-directory: /home/builder/aur
+        run: sudo -u builder makepkg -sf --noconfirm
+
+      - name: Push
+        if: ${{ !inputs.dry_run }}
+        working-directory: /home/builder/aur
+        env:
+          AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+        run: |
+          install -Dm600 /dev/stdin /root/.ssh/id_ed25519 <<< "$AUR_SSH_PRIVATE_KEY"
+          # fingerprint matches the one published on aur.archlinux.org
+          echo 'aur.archlinux.org ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEuBKrPzbawxA/k2g6NcyV5jmqwJ2s+zpgZGZ7tpLIcN' > /root/.ssh/known_hosts
+          git diff --quiet && { echo "AUR is already at $PKGVER-$PKGREL"; exit 0; }
+          git -c user.name='Daniel Honus' -c user.email=aur@danielhonus.com commit -am "Update to $PKGVER-$PKGREL"
+          git push ssh://aur@aur.archlinux.org/jellyfin-tui.git HEAD:master
