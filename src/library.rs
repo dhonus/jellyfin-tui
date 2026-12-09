@@ -1050,7 +1050,8 @@ impl App {
                                 if let Some(cell) = pending.take() {
                                     cells.push(cell.column_span(span));
                                 }
-                                cells.push(mark.unwrap_or_default());
+                                // not unwrap_or_default: a default cell spans no columns
+                                cells.push(mark.unwrap_or_else(|| Cell::from("")));
                                 span = 0;
                             }
                         }
