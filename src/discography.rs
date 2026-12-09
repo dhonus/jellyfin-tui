@@ -53,16 +53,6 @@ pub fn album_span(tracks: &[DiscographySong], header_index: usize) -> Range<usiz
     start..end.max(start)
 }
 
-/// Whether `row` gets a blank line above: it heads an album, and it or the one before is
-/// expanded.
-pub fn album_gap(tracks: &[DiscographySong], rows: &[usize], row: usize) -> bool {
-    let is_header = |row: usize| tracks[rows[row]].is_album_header();
-    row > 0
-        && row < rows.len()
-        && is_header(row)
-        && (!is_header(row - 1) || rows.get(row + 1).is_some_and(|&m| !tracks[m].is_album_header()))
-}
-
 /// Where an album's cover goes beside a scrolled discography.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CoverSlot {

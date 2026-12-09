@@ -202,46 +202,6 @@ impl App {
         (start..end, local)
     }
 
-    /// `visible_window` for rows `lines(row)` tall. No scroll padding.
-    pub(crate) fn visible_window_by_lines(
-        state: &mut TableState,
-        len: usize,
-        height: usize,
-        lines: impl Fn(usize) -> usize,
-    ) -> (std::ops::Range<usize>, TableState) {
-        if len == 0 {
-            *state.offset_mut() = 0;
-            return (0..0, TableState::default());
-        }
-        let mut start = state.offset().min(len - 1);
-        if let Some(selected) = state.selected() {
-            let selected = selected.min(len - 1);
-            start = start.min(selected);
-            let mut used: usize = (start..=selected).map(&lines).sum();
-            while used > height && start < selected {
-                used -= lines(start);
-                start += 1;
-            }
-        }
-
-        let mut filled = 0;
-        let mut end = start;
-        while end < len && filled < height {
-            filled += lines(end);
-            end += 1;
-        }
-        // near the end, fill the pane from above
-        while start > 0 && filled + lines(start - 1) <= height {
-            start -= 1;
-            filled += lines(start);
-        }
-        *state.offset_mut() = start;
-
-        let local =
-            TableState::default().with_selected(state.selected().map(|s| s.saturating_sub(start)));
-        (start..end, local)
-    }
-
     /// Where the window starts. Keeps the cursor on screen — ratatui can't, once it only sees
     /// a slice — and holds `padding` rows either side, which `Table` has no equivalent for.
     /// Plain function over the numbers: `ListState` and `TableState` share no trait.

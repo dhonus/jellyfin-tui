@@ -891,23 +891,9 @@ impl App {
             track_block
         };
 
-        let gap = |row: usize| covers && crate::discography::album_gap(&self.tracks, rows, row);
-        let (window, mut view_state) = Self::visible_window_by_lines(
-            &mut self.state.selected_track,
-            rows.len(),
-            body_height,
-            |row| 1 + usize::from(gap(row)),
-        );
-
-        // line of each windowed row, and how many rows fit whole
-        let mut row_lines = Vec::with_capacity(window.len());
-        let mut line = 0;
-        for row in window.clone() {
-            line += usize::from(gap(row));
-            row_lines.push(line);
-            line += 1;
-        }
-        let whole_rows = row_lines.iter().take_while(|&&line| line < body_height).count();
+        let (window, mut view_state) =
+            Self::visible_window(&mut self.state.selected_track, rows.len(), body_height, 0);
+        let whole_rows = window.len().min(body_height);
         let cover_slots = if covers {
             crate::discography::album_cover_slots(
                 &self.tracks,
@@ -1076,8 +1062,7 @@ impl App {
 
                     let mut row = Row::new(cells)
                         .style(Style::default().fg(header_fg))
-                        .bold()
-                        .top_margin(u16::from(gap(row)));
+                        .bold();
                     if let Some(album_header_background) =
                         self.theme.resolve_opt(&self.theme.album_header_background)
                     {
@@ -1282,12 +1267,12 @@ impl App {
             frame,
             table_inner,
             &ruled_gaps,
-            &row_lines[..whole_rows],
+            whole_rows,
             max_duration_len as u16,
         );
 
         if covers {
-            self.render_album_covers(frame, table_inner, cover_width, cover_slots, &row_lines);
+            self.render_album_covers(frame, table_inner, cover_width, cover_slots);
         }
     }
 
@@ -1296,7 +1281,7 @@ impl App {
         frame: &mut Frame,
         area: Rect,
         rows: &[usize],
-        row_lines: &[usize],
+        whole_rows: usize,
         duration_width: u16,
     ) {
         // scrollbar compensation, gap, duration, gap
@@ -1304,11 +1289,8 @@ impl App {
             return;
         };
         let buffer = frame.buffer_mut();
-        for &row in rows {
-            let Some(&line) = row_lines.get(row) else {
-                continue;
-            };
-            let y = area.y + 1 + line as u16;
+        for &row in rows.iter().filter(|&&row| row < whole_rows) {
+            let y = area.y + 1 + row as u16;
             if x > area.x && y < area.bottom() {
                 // a copy of the rule beside it, selection highlight and all
                 buffer[(x, y)] = buffer[(x - 1, y)].clone();
@@ -1323,7 +1305,6 @@ impl App {
         area: Rect,
         width: u16,
         slots: Vec<crate::discography::CoverSlot>,
-        row_lines: &[usize],
     ) {
         let Some(picker) = self.picker.as_ref() else {
             return;
@@ -1339,7 +1320,7 @@ impl App {
             let cover = Rect {
                 x: area.x + ALBUM_COVER_MARGIN,
                 // under the column names
-                y: area.y + 1 + row_lines[slot.top] as u16,
+                y: area.y + 1 + slot.top as u16,
                 width,
                 height: slot.shown.len() as u16,
             };

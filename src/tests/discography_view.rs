@@ -2,7 +2,7 @@ use std::collections::HashSet;
 
 use super::{collapsed, model, visible_ids};
 use crate::discography::{
-    album_cover_slots, album_gap, album_span, album_tracks, header_index, CoverSlot,
+    album_cover_slots, album_span, album_tracks, header_index, CoverSlot,
     DiscographyView,
 };
 
@@ -196,18 +196,4 @@ fn rows_without_a_header_get_no_cover() {
 
     assert!(album_cover_slots(&tracks, &rows, 0..tracks.len(), 5).is_empty());
     assert!(album_cover_slots(&tracks, &[], 0..10, 5).is_empty());
-}
-
-#[test]
-fn an_expanded_album_is_set_apart_and_collapsed_ones_stay_packed() {
-    let tracks = covers();
-    let gaps = |view: &DiscographyView| {
-        (0..view.len()).filter(|&r| album_gap(&tracks, view.rows(), r)).collect::<Vec<_>>()
-    };
-
-    assert_eq!(gaps(&DiscographyView::build(&tracks, "", &HashSet::new())), vec![7, 9]);
-    assert!(gaps(&DiscographyView::build(&tracks, "", &collapsed(&["A", "B", "C"]))).is_empty());
-    // only B expanded: gaps either side of it
-    assert_eq!(gaps(&DiscographyView::build(&tracks, "", &collapsed(&["A", "C"]))), vec![1, 3]);
-    assert_eq!(gaps(&DiscographyView::build(&tracks, "", &collapsed(&["B", "C"]))), vec![7]);
 }
