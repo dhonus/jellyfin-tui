@@ -218,6 +218,7 @@ impl tui::App {
                     self.apply_default_collapse();
                     match pending_reveal {
                         Some(PendingReveal::Track(id)) => self.reveal_track(&id),
+                        Some(PendingReveal::Land(id)) => self.land_on_track(&id),
                         Some(PendingReveal::Album(id)) => self.reveal_album(&id),
                         None => {}
                     }

@@ -489,6 +489,10 @@ impl App {
     /// `reveal_track`, with the album's header at the top of the pane.
     pub fn land_on_track(&mut self, id: &str) {
         self.reveal_track(id);
+        if matches!(&self.pending_reveal, Some(PendingReveal::Track(pending)) if pending == id) {
+            self.pending_reveal = Some(PendingReveal::Land(id.to_string()));
+            return;
+        }
         let row = self.state.selected_track.selected().unwrap_or(0);
         let view = self.track_view();
         if let Some((header_row, _)) = view.header_at_or_above(&self.tracks, row) {

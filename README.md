@@ -673,7 +673,7 @@ Not all terminals have the features needed to cover every aspect of jellyfin-tui
 sixel (or equivalent) support or have certain key event limitations. The following are tested and work well:
 
 - kitty (recommended)
-- iTerm2 (recommended)
+- iTerm2 (recommended; scrolling with album covers is slower, as every moved image is resent)
 - ghostty
 - contour
 - wezterm

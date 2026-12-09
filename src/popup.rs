@@ -2996,7 +2996,7 @@ impl crate::tui::App {
             self.discography(&artist_id).await;
         }
         self.state.active_tab = ActiveTab::Library;
-        self.reveal_track(&track_id);
+        self.land_on_track(&track_id);
         self.close_popup();
         self.state.active_section = ActiveSection::Tracks;
         Some(())

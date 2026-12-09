@@ -235,6 +235,8 @@ pub enum SleepTimer {
 #[derive(Clone, Debug)]
 pub enum PendingReveal {
     Track(String),
+    /// A track, with its album header at the top of the pane.
+    Land(String),
     /// The album's first track.
     Album(String),
 }
