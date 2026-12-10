@@ -20,9 +20,13 @@ use std::error::Error;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::mpsc::Sender;
+use tokio::sync::Notify;
 use tokio_tungstenite::{
     connect_async,
-    tungstenite::{client::IntoClientRequest, Message},
+    tungstenite::{
+        client::IntoClientRequest, protocol::frame::coding::CloseCode, protocol::CloseFrame,
+        Message,
+    },
 };
 
 const DEFAULT_KEEPALIVE_SECS: u64 = 60;
@@ -59,6 +63,8 @@ pub struct Client {
     pub authorization_header: (String, String),
     pub device_id: String,
     ws_tx: Sender<RemoteCommand>,
+    ws_close: Notify,
+    ws_closed: Notify,
 }
 
 #[derive(Debug, Clone)]
@@ -169,6 +175,8 @@ impl Client {
                     ),
                     device_id,
                     ws_tx,
+                    ws_close: Notify::new(),
+                    ws_closed: Notify::new(),
                 }))
             }
             Err(e) => {
@@ -200,6 +208,8 @@ impl Client {
             authorization_header,
             device_id: entry.device_id.clone(),
             ws_tx,
+            ws_close: Notify::new(),
+            ws_closed: Notify::new(),
         })
     }
 
@@ -280,6 +290,8 @@ impl Client {
             ),
             device_id,
             ws_tx,
+            ws_close: Notify::new(),
+            ws_closed: Notify::new(),
         })
     }
 
@@ -378,7 +390,8 @@ impl Client {
     pub async fn run_remote_socket(&self) {
         loop {
             match self.connect_and_run_once().await {
-                Ok(_) => {
+                Ok(true) => break,
+                Ok(false) => {
                     log::warn!("WS closed normally, reconnecting...");
                 }
                 Err(e) => {
@@ -386,11 +399,20 @@ impl Client {
                 }
             }
 
-            tokio::time::sleep(Duration::from_secs(3)).await;
+            tokio::select! {
+                _ = tokio::time::sleep(Duration::from_secs(3)) => {}
+                _ = self.ws_close.notified() => break,
+            }
         }
+        self.ws_closed.notify_one();
     }
 
-    pub async fn connect_and_run_once(&self) -> Result<(), String> {
+    pub async fn close_socket(&self) {
+        self.ws_close.notify_one();
+        let _ = tokio::time::timeout(Duration::from_secs(2), self.ws_closed.notified()).await;
+    }
+
+    pub async fn connect_and_run_once(&self) -> Result<bool, String> {
         let scheme = if self.base_url.starts_with("https://") { "wss" } else { "ws" };
 
         let host = self.base_url.trim_start_matches("https://").trim_start_matches("http://");
@@ -420,6 +442,20 @@ impl Client {
 
         loop {
             tokio::select! {
+                _ = self.ws_close.notified() => {
+                    let frame = CloseFrame { code: CloseCode::Normal, reason: "".into() };
+                    let _ = ws_write.send(Message::Close(Some(frame))).await;
+                    let _ = tokio::time::timeout(Duration::from_secs(1), async {
+                        while let Some(Ok(msg)) = ws_read.next().await {
+                            if msg.is_close() {
+                                break;
+                            }
+                        }
+                    })
+                    .await;
+                    return Ok(true);
+                }
+
                 _ = keepalive.tick() => {
                     if let Err(e) =
                         ws_write.send(Message::Text(r#"{"MessageType":"KeepAlive"}"#.into())).await
@@ -458,7 +494,7 @@ impl Client {
 
                         Ok(Message::Close(frame)) => {
                             log::warn!("WS closed: {:?}", frame);
-                            return Ok(());
+                            return Ok(false);
                         }
 
                         Ok(_) => {}
@@ -472,7 +508,7 @@ impl Client {
         }
 
         log::warn!("remote websocket disconnected");
-        Ok(())
+        Ok(false)
     }
 
     pub async fn advertise_capabilities(&self) {
@@ -1569,7 +1605,6 @@ impl Client {
         let _ = self
             .http_client
             .post(url)
-            .timeout(Duration::from_millis(300))
             .header(self.authorization_header.0.as_str(), self.authorization_header.1.as_str())
             .header("Content-Type", "application/json")
             .json(&body)

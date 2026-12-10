@@ -2876,8 +2876,10 @@ impl App {
                 .log_dbg("discord stopped");
         }
         let _ = self.preferences.save().log_err("save preferences");
-        if let Some(client) = self.client.as_mut() {
-            let _ = client.stopped(None, None).await.log_err("send stopped event");
+        if let Some(client) = &self.client {
+            let stopped = tokio::time::timeout(Duration::from_secs(2), client.stopped(None, None));
+            let _ = stopped.await.log_err("send stopped event");
+            client.close_socket().await;
         }
         let _ = self.set_window_title(None).log_dbg("clear window title");
         self.exit = true;
