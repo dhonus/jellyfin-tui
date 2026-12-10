@@ -24,11 +24,10 @@ tls-rustls = [
 ]
 
 [dependencies]
-arboard = "3.7.0"
 chrono = "0.4.45"
 color-thief = "0.2.2"
 crokey = { version = "1.5.1", features = ["serde"] }
-crossterm = "0.29.0"
+crossterm = { version = "0.29.0", features = ["osc52"] }
 dialoguer = "0.12.0"
 dirs = "7.0.0"
 discord-rich-presence = "1.1.0"

@@ -24,8 +24,8 @@ use crate::{
     keyboard::{ActiveSection, ActiveTab},
     tui::{Filter, Sort},
 };
-use arboard::Clipboard;
 use chrono::Datelike;
+use crossterm::{clipboard::CopyToClipboard, execute};
 use ratatui::style::Color;
 use ratatui::text::Line;
 use ratatui::{
@@ -2884,17 +2884,21 @@ impl crate::tui::App {
 
     fn copy_url(&mut self, track: &DiscographySong) -> Option<()> {
         let url = self.client.as_ref()?.song_url_sync(&track.id, Some(&self.transcoding));
-        let failed = Clipboard::new()
-            .and_then(|mut c| c.set_text(url))
-            .log_err(&format!("copy URL for track {}", track.name))
+        self.copy_text(url, &format!("URL for {}", track.name));
+        Some(())
+    }
+
+    fn copy_text(&mut self, text: String, what: &str) {
+        // OSC 52: the terminal owns the copy, so it works over ssh and on any display server
+        let failed = execute!(std::io::stdout(), CopyToClipboard::to_clipboard_from(text))
+            .log_err(&format!("copy {what}"))
             .is_err();
         self.close_popup();
         if failed {
-            self.warn(format!("Could not copy URL for {}", track.name));
+            self.warn(format!("Could not copy {what}"));
         } else {
-            self.notify(format!("Copied URL for {}", track.name));
+            self.notify(format!("Copied {what}"));
         }
-        Some(())
     }
 
     fn copy_lastfm_album_url(&mut self, track: &DiscographySong) -> Option<()> {
@@ -2910,16 +2914,7 @@ impl crate::tui::App {
             form_urlencoded::byte_serialize(track.album_artist.as_bytes()).collect::<String>(),
             form_urlencoded::byte_serialize(track.album.as_bytes()).collect::<String>(),
         );
-        let failed = Clipboard::new()
-            .and_then(|mut c| c.set_text(url))
-            .log_err(&format!("copy URL for album {}", track.album))
-            .is_err();
-        self.close_popup();
-        if failed {
-            self.warn(format!("Could not copy URL for {}", track.album));
-        } else {
-            self.notify(format!("Copied URL for {}", track.album));
-        }
+        self.copy_text(url, &format!("URL for {}", track.album));
         Some(())
     }
 
