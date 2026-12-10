@@ -78,7 +78,7 @@ impl App {
             .direction(Direction::Vertical)
             .constraints(vec![
                 Constraint::Percentage(100),
-                Constraint::Length(self.preferences.player_layout().height()),
+                Constraint::Length(self.player_height(self.preferences.player_layout())),
             ])
             .split(outer_layout[1]);
 
@@ -124,7 +124,7 @@ impl App {
         &self,
         app_container: Rect,
     ) -> (PaneChunks, PaneChunks, PaneChunks) {
-        let player_height = self.preferences.player_layout().in_strip().height();
+        let player_height = self.player_height(self.preferences.player_layout().in_strip());
         let download_height = if self.download_item.is_some() { 3 } else { 0 };
         let lyrics_height = if self.show_lyrics_panel() {
             // up to 3 lines, fewer when that's all there is (a message counts as one); wrapped
@@ -890,8 +890,26 @@ impl App {
             track_block
         };
 
-        let (window, mut view_state) =
+        // the header of an album scrolled into, drawn over the top row
+        let searching = !self.state.tracks_search_term.is_empty();
+        let sticky_header = |start: usize| {
+            view.header_at_or_above(&self.tracks, start)
+                .map(|(row, _)| row)
+                .filter(|&row| !searching && row < start)
+        };
+        let (mut window, mut view_state) =
             Self::visible_window(&mut self.state.selected_track, rows.len(), body_height, 0);
+        if sticky_header(window.start).is_some()
+            && self.state.selected_track.selected() == Some(window.start)
+        {
+            *self.state.selected_track.offset_mut() -= 1;
+            (window, view_state) =
+                Self::visible_window(&mut self.state.selected_track, rows.len(), body_height, 0);
+        }
+        let mut models = rows[window.clone()].to_vec();
+        if let Some(header) = sticky_header(window.start) {
+            models[0] = rows[header];
+        }
         // the window has a spare, partly drawn row
         let whole_rows = window.len().min(body_height);
         let cover_slots = if covers {
@@ -906,10 +924,10 @@ impl App {
         };
 
         let mut ruled_gaps: Vec<usize> = vec![];
-        let items = rows[window.clone()]
+        let items = models
             .iter()
-            .zip(window.clone())
-            .map(|(&model, row)| {
+            .enumerate()
+            .map(|(line, &model)| {
                 let track = &self.tracks[model];
                 let title_str = track.name.to_string();
 
@@ -1049,7 +1067,7 @@ impl App {
                     let slack = max_duration_len.saturating_sub(duration.len());
                     let duration = match rule.filter(|_| slack > 0) {
                         Some(rule) => {
-                            ruled_gaps.push(row - window.start);
+                            ruled_gaps.push(line);
                             Line::from(vec![
                                 Span::styled("─".repeat(slack - 1), rule.style),
                                 Span::from(" "),
@@ -1677,6 +1695,9 @@ impl App {
         if inner.is_empty() {
             return;
         }
+        if self.nothing_playing() {
+            return self.render_player_idle(frame, inner);
+        }
 
         // a fixed square slot - covers aren't all 1:1, and sizing it to each one would shift
         // the text on every song change
@@ -1720,13 +1741,6 @@ impl App {
 
         let song = self.state.queue.get(self.state.current_playback_state.current_index);
         let Some(song) = song else {
-            frame.render_widget(
-                Paragraph::new(
-                    "Nothing playing".fg(self.theme.resolve(&self.theme.foreground_dim)),
-                ),
-                title_row,
-            );
-            self.render_progress(frame, rail_row, None);
             return;
         };
 
@@ -1807,6 +1821,9 @@ impl App {
         if inner.is_empty() {
             return;
         }
+        if self.nothing_playing() {
+            return self.render_player_idle(frame, inner);
+        }
 
         let art_width =
             if with_cover { self.square_width(inner.height).min(inner.width / 3) } else { 0 };
@@ -1841,15 +1858,8 @@ impl App {
         .split(columns[2]);
         let (title_row, artists_row, rail_row, metadata_row) = (rows[0], rows[1], rows[2], rows[3]);
 
-        let song = self.state.queue.get(self.state.current_playback_state.current_index);
-        let Some(song) = song else {
-            frame.render_widget(
-                Paragraph::new(
-                    "Nothing playing".fg(self.theme.resolve(&self.theme.foreground_dim)),
-                ),
-                title_row,
-            );
-            self.render_progress(frame, rail_row, None);
+        let Some(song) = self.state.queue.get(self.state.current_playback_state.current_index)
+        else {
             return;
         };
 
@@ -1884,6 +1894,29 @@ impl App {
         frame.render_widget(
             Paragraph::new(Self::ellipsize(metadata.into(), width)).centered(),
             metadata_row,
+        );
+    }
+
+    fn nothing_playing(&self) -> bool {
+        self.state.queue.get(self.state.current_playback_state.current_index).is_none()
+    }
+
+    /// Borders included. Idle, every layout shrinks to a single line.
+    pub(crate) fn player_height(&self, layout: PlayerLayout) -> u16 {
+        if self.nothing_playing() {
+            3
+        } else {
+            layout.height()
+        }
+    }
+
+    fn render_player_idle(&self, frame: &mut Frame, inner: Rect) {
+        let [row] =
+            Layout::vertical([Constraint::Length(1)]).flex(layout::Flex::Center).areas(inner);
+        frame.render_widget(
+            Paragraph::new("Nothing playing".fg(self.theme.resolve(&self.theme.foreground_dim)))
+                .centered(),
+            row,
         );
     }
 

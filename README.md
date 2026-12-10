@@ -29,7 +29,7 @@ If there is a feature you'd like to see, please open an issue :)
 
 ## Screenshots
 
-![image](.github/screen.gif)
+![image](.github/screen.jpeg)
 
 ## Installation
 
