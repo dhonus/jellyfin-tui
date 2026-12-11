@@ -170,7 +170,20 @@ impl App {
             self.spinner_stages[self.spinner], progress_text, download_item.name,
         ))
         .style(Style::default().fg(self.theme.resolve(&self.theme.foreground)))
-        .block(self.pane_block(false).title(self.pane_title("Downloading", false)));
+        .block(
+            self.pane_block(false).title(self.pane_title("Downloading", false)).title_top(
+                self.pane_count(
+                    format!(
+                        "{}/{}",
+                        (download_item.done + 1).min(download_item.total),
+                        download_item.total
+                    ),
+                    "",
+                    false,
+                )
+                .right_aligned(),
+            ),
+        );
 
         frame.render_widget(p, area);
     }

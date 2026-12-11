@@ -121,11 +121,18 @@ impl tui::App {
             Status::TrackDownloaded { id } => {
                 if let Some(download_item) = &mut self.download_item {
                     download_item.progress = 100.0;
+                    download_item.done += 1;
                 }
                 self.set_download_status(&id, DownloadStatus::Downloaded);
             }
-            Status::TrackDownloading { track } => {
-                self.download_item = Some(DownloadItem { name: track.name, progress: 0.0 });
+            Status::TrackDownloading { track, remaining } => {
+                let done = self.download_item.as_ref().map_or(0, |d| d.done);
+                self.download_item = Some(DownloadItem {
+                    name: track.name,
+                    progress: 0.0,
+                    done,
+                    total: done + remaining,
+                });
                 if let Some(PopupMenu::GlobalRoot { downloading, .. }) =
                     &mut self.popup.current_menu
                 {

@@ -62,7 +62,8 @@ impl UpdateStage {
 
 pub enum Status {
     TrackQueued { id: String },
-    TrackDownloading { track: Box<DiscographySong> },
+    // `remaining` counts every pending track, this one included
+    TrackDownloading { track: Box<DiscographySong>, remaining: u32 },
     TrackDownloaded { id: String },
     TrackDeleted { id: String },
     TrackUserDataUpdated { song_id: String, user_data: DiscographySongUserData },
@@ -100,6 +101,8 @@ pub enum Status {
 pub struct DownloadItem {
     pub name: String,
     pub progress: f32,
+    pub done: u32,
+    pub total: u32,
 }
 
 #[derive(Debug)]
@@ -1449,7 +1452,13 @@ async fn track_download_and_update(
             .await?;
         tx_db.commit().await?;
 
-        tx.send(Status::TrackDownloading { track: Box::new(track.clone()) }).await?;
+        let remaining: u32 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM tracks WHERE download_status IN ('Queued', 'Downloading')",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap_or(1);
+        tx.send(Status::TrackDownloading { track: Box::new(track.clone()), remaining }).await?;
     }
 
     // Download a song
