@@ -3,9 +3,15 @@ Shared chrome for the main panes: border, title, count and selection highlight.
     - Every list and table in the app is built from these, so they can't drift apart.
     - Anything changed here shows up in Library, Albums, Playlists and Search at once.
 -------------------------- */
+use crate::client::DiscographySong;
+use crate::database::extension::DownloadStatus;
+use crate::helpers;
+use crate::themes::theme::Theme;
 use crate::tui::App;
 use ratatui::prelude::*;
-use ratatui::widgets::{Block, Borders, Cell, ListState, Row, TableState};
+use ratatui::widgets::{
+    Block, Borders, Cell, ListState, Row, Scrollbar, ScrollbarOrientation, TableState,
+};
 use unicode_truncate::UnicodeTruncateStr;
 
 /// What a row shows in the select-mode gutter.
@@ -16,6 +22,28 @@ pub(crate) enum Mark {
     Selected,
     /// Some of what's under this row is marked, but not all of it.
     Partial,
+}
+
+/// `text` as spans, with the `matches` byte ranges (from `text::find_all_subsequences`)
+/// underlined.
+pub(crate) fn highlight_matches<'a>(
+    text: &'a str,
+    matches: &[(usize, usize)],
+    style: Style,
+) -> Vec<Span<'a>> {
+    let mut spans = Vec::new();
+    let mut last_end = 0;
+    for &(start, end) in matches {
+        if last_end < start {
+            spans.push(Span::styled(&text[last_end..start], style));
+        }
+        spans.push(Span::styled(&text[start..end], style.underlined()));
+        last_end = end;
+    }
+    if last_end < text.len() {
+        spans.push(Span::styled(&text[last_end..], style));
+    }
+    spans
 }
 
 /// The select-mode mark. Its own cell, so track and album-header marks share a column.
@@ -90,46 +118,60 @@ impl App {
         if width == 0 {
             return Text::default();
         }
+        Text::from(
+            text.lines
+                .into_iter()
+                .map(|line| Self::ellipsize_line(line, width))
+                .collect::<Vec<_>>(),
+        )
+    }
 
-        let lines = text
-            .lines
-            .into_iter()
-            .map(|line| {
-                if line.width() <= width {
-                    return line;
-                }
-                let budget = width - 1; // the ellipsis takes one
-                let mut spans: Vec<Span<'a>> = vec![];
-                let mut used = 0;
-                let mut last_style = Style::default();
+    /// `name` then `trail` in `width` columns
+    pub(crate) fn ellipsize_with_trail<'a>(
+        name: Line<'a>,
+        trail: Line<'a>,
+        width: usize,
+    ) -> Line<'a> {
+        let name = Self::ellipsize_line(name, width.saturating_sub(trail.width().min(width / 5)));
+        let trail = Self::ellipsize_line(trail, width.saturating_sub(name.width()));
+        Line::from([name.spans, trail.spans].concat())
+    }
 
-                for span in line.spans {
-                    last_style = span.style;
-                    if used + span.width() <= budget {
-                        used += span.width();
-                        spans.push(span);
-                        continue;
-                    }
-                    let (kept, _) = span.content.unicode_truncate(budget - used);
-                    if !kept.is_empty() {
-                        let kept = kept.to_string();
-                        spans.push(Span::styled(kept, span.style));
-                    }
-                    break;
-                }
+    pub(crate) fn ellipsize_line<'a>(line: Line<'a>, width: usize) -> Line<'a> {
+        if line.width() <= width {
+            return line;
+        }
+        if width == 0 {
+            return Line::default();
+        }
+        let budget = width - 1; // the ellipsis takes one
+        let mut spans: Vec<Span<'a>> = vec![];
+        let mut used = 0;
+        let mut last_style = Style::default();
 
-                spans.push(Span::styled("…", last_style));
-                Line::from(spans)
-            })
-            .collect::<Vec<_>>();
+        for span in line.spans {
+            last_style = span.style;
+            if used + span.width() <= budget {
+                used += span.width();
+                spans.push(span);
+                continue;
+            }
+            let (kept, _) = span.content.unicode_truncate(budget - used);
+            if !kept.is_empty() {
+                let kept = kept.to_string();
+                spans.push(Span::styled(kept, span.style));
+            }
+            break;
+        }
 
-        Text::from(lines)
+        spans.push(Span::styled("…", last_style));
+        Line::from(spans)
     }
 
     /// What's left for the name column once the cursor, figure, scrollbar and gaps take theirs.
     pub(crate) fn left_name_width(&self, inner: Rect, trailing_width: usize) -> usize {
         (inner.width as usize)
-            .saturating_sub(self.selector().chars().count() + trailing_width + 1 + 2)
+            .saturating_sub(Line::from(self.selector()).width() + trailing_width + 1 + 2)
     }
 
     /// Header row for the left-hand lists.
@@ -218,6 +260,121 @@ impl App {
         self.symbols.selector.clone()
     }
 
+    /// (title, number) colours for a track row: the playing track is lit, and disliked tracks
+    /// and, in select mode, unmarked ones are dimmed.
+    pub(crate) fn track_colors(
+        &self,
+        track: &DiscographySong,
+        dimmed: bool,
+        is_selected: bool,
+    ) -> (Color, Color) {
+        let color = if dimmed {
+            self.theme.resolve(&self.theme.foreground_dim)
+        } else if track.id == self.active_song_id {
+            self.theme.primary_color
+        } else if track.disliked {
+            self.theme.resolve(&self.theme.foreground_dim)
+        } else {
+            self.theme.resolve(&self.theme.foreground)
+        };
+
+        let number_color = if dimmed || track.disliked {
+            self.theme.resolve(&self.theme.foreground_dim)
+        } else if track.id == self.active_song_id {
+            self.theme.primary_color
+        } else if is_selected {
+            self.theme.resolve(&self.theme.foreground)
+        } else {
+            self.theme.resolve(&self.theme.foreground_dim)
+        };
+        (color, number_color)
+    }
+
+    /// The status columns every track table ends with: ⇊ (online only), ♥, ♪ (unless lyrics
+    /// are off), plays and duration. `push_track_status_header` and `push_track_status_widths`
+    /// describe the same columns.
+    pub(crate) fn push_track_status_cells<'a>(
+        &'a self,
+        cells: &mut Vec<Cell<'a>>,
+        track: &DiscographySong,
+        dimmed: bool,
+        show_lyrics_column: bool,
+    ) {
+        // ⇊ (download)
+        if self.client.is_some() {
+            cells.push(Cell::from(match track.download_status {
+                DownloadStatus::Downloaded => Line::from(self.symbols.downloaded.as_str()),
+                DownloadStatus::Queued => Line::from(self.symbols.queued.as_str()),
+                DownloadStatus::Downloading => {
+                    Line::from(self.spinner_stages[self.spinner].as_str())
+                }
+                DownloadStatus::NotDownloaded => Line::from(""),
+            }));
+        }
+
+        // ♥ (favorite) - dims along with the rest of the row it sits on
+        cells.push(
+            Cell::from(if track.user_data.is_favorite { &self.symbols.favorite } else { "" })
+                .style(Style::default().fg(if dimmed {
+                    self.theme.resolve(&self.theme.foreground_dim)
+                } else {
+                    self.theme.primary_color
+                })),
+        );
+
+        // ♪
+        if show_lyrics_column {
+            cells.push(Cell::from(if track.has_lyrics {
+                self.symbols.lyrics.as_str()
+            } else {
+                ""
+            }));
+        }
+
+        // plays
+        cells.push(Cell::from(format!("{}", track.user_data.play_count)));
+
+        // duration
+        cells.push(Cell::from(
+            Text::from(helpers::format_ticks(track.run_time_ticks)).alignment(Alignment::Right),
+        ));
+    }
+
+    pub(crate) fn push_track_status_header<'a>(
+        &'a self,
+        header_cells: &mut Vec<&'a str>,
+        show_lyrics_column: bool,
+    ) {
+        if self.client.is_some() {
+            header_cells.push(&self.symbols.downloaded);
+        }
+        header_cells.push(&self.symbols.favorite);
+        if show_lyrics_column {
+            header_cells.push(self.symbols.lyrics.as_str());
+        }
+        header_cells.push("Plays");
+        header_cells.push("Duration");
+    }
+
+    /// Ends with the scrollbar's compensation column, which the header and cells don't fill.
+    pub(crate) fn push_track_status_widths(
+        &self,
+        widths: &mut Vec<Constraint>,
+        show_lyrics_column: bool,
+        duration_width: u16,
+    ) {
+        if self.client.is_some() {
+            widths.push(Constraint::Length(1)); // ⇊
+        }
+        widths.push(Constraint::Length(1)); // ♥
+        if show_lyrics_column {
+            widths.push(Constraint::Length(1)); // ♪
+        }
+        widths.push(Constraint::Length(5)); // Plays
+        widths.push(Constraint::Length(duration_width)); // Duration
+        widths.push(Constraint::Length(2)); // scrollbar compensation
+    }
+
     /// Lit while the pane has focus, muted otherwise.
     pub(crate) fn selection_style(&self, focused: bool) -> Style {
         let (bg, fg) = if focused {
@@ -230,4 +387,48 @@ impl App {
             .bg(self.theme.resolve(bg))
             .fg(self.theme.resolve(fg))
     }
+}
+
+pub fn centered_rect_percent(width_percent: u16, height_percent: u16, area: Rect) -> Rect {
+    let vertical = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Percentage((100 - height_percent) / 2),
+            Constraint::Percentage(height_percent),
+            Constraint::Percentage((100 - height_percent) / 2),
+        ])
+        .split(area);
+
+    let horizontal = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([
+            Constraint::Percentage((100 - width_percent) / 2),
+            Constraint::Percentage(width_percent),
+            Constraint::Percentage((100 - width_percent) / 2),
+        ])
+        .split(vertical[1]);
+
+    horizontal[1]
+}
+
+pub fn render_scrollbar(
+    frame: &mut Frame,
+    area: Rect,
+    state: &mut ratatui::widgets::ScrollbarState,
+    theme: &Theme, // pass only what you need
+) {
+    let plain = Style::default().remove_modifier(Modifier::BOLD | Modifier::ITALIC);
+    let scrollbar = Scrollbar::default()
+        .orientation(ScrollbarOrientation::VerticalRight)
+        .symbols(ratatui::symbols::scrollbar::VERTICAL)
+        .begin_style(plain.fg(theme.resolve(&theme.foreground)))
+        .end_style(plain.fg(theme.resolve(&theme.foreground)))
+        .track_style(plain.fg(theme.resolve(&theme.scrollbar_track)))
+        .thumb_style(plain.fg(theme.resolve(&theme.scrollbar_thumb)));
+
+    frame.render_stateful_widget(
+        scrollbar,
+        area.inner(Margin { vertical: 1, horizontal: 1 }),
+        state,
+    );
 }

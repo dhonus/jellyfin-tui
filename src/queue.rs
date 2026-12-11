@@ -1,3 +1,7 @@
+/* --------------------------
+This file has all the queue control functions
+    - the basic idea is keeping our queue in sync with mpv and doing some basic operations
+-------------------------- */
 use crate::client::{Client, Transcoding};
 use crate::database::database::{Command, UpdateCommand};
 use crate::database::extension::get_recent_track_ids;
@@ -14,9 +18,6 @@ use rand::seq::IndexedRandom;
 use rand::seq::IteratorRandom;
 use rand::seq::SliceRandom;
 use std::collections::HashMap;
-/// This file has all the queue control functions
-/// the basic idea is keeping our queue in sync with mpv and doing some basic operations
-///
 use std::sync::Arc;
 
 fn make_track(
@@ -51,7 +52,6 @@ fn make_track(
         album: track.album.clone(),
         album_id: track.album_id.clone(),
         musicbrainz_album_id: track.musicbrainz_album_id.clone(),
-        // parent_id: track.parent_id.clone(),
         production_year: track.production_year,
         index_number: track.index_number,
         is_in_queue,
@@ -94,6 +94,22 @@ pub async fn get_similar_tracks(
 }
 
 impl App {
+    /// The song's url in the form mpv takes. A downloaded file that has gone missing means the
+    /// database is out of step with the disk, so that also asks for an offline repair.
+    async fn mpv_url(&self, song: &Song) -> Option<String> {
+        match helpers::normalize_mpvsafe_url(&song.url) {
+            Ok(safe_url) => Some(safe_url),
+            Err(e) => {
+                log::error!("Failed to normalize URL '{}': {:?}", song.url, e);
+                if e.to_string().contains("No such file or directory") {
+                    let _ =
+                        self.db.cmd_tx.send(Command::Update(UpdateCommand::OfflineRepair)).await;
+                }
+                None
+            }
+        }
+    }
+
     /// This is the main queue control function. It basically initiates a new queue when we play a song without modifiers
     ///
     /// Takes exactly the tracks to enqueue, from `skip` onward — callers decide what the selection
@@ -160,21 +176,8 @@ impl App {
         let mut urls = Vec::with_capacity(songs.len());
 
         for song in &songs {
-            match helpers::normalize_mpvsafe_url(&song.url) {
-                Ok(safe_url) => {
-                    urls.push(safe_url);
-                }
-                Err(e) => {
-                    log::error!("Failed to normalize URL '{}': {:?}", song.url, e);
-
-                    if e.to_string().contains("No such file or directory") {
-                        let _ = self
-                            .db
-                            .cmd_tx
-                            .send(Command::Update(UpdateCommand::OfflineRepair))
-                            .await;
-                    }
-                }
+            if let Some(safe_url) = self.mpv_url(song).await {
+                urls.push(safe_url);
             }
         }
 
@@ -220,20 +223,8 @@ impl App {
         }
 
         for song in &new_queue {
-            match helpers::normalize_mpvsafe_url(&song.url) {
-                Ok(safe_url) => {
-                    self.mpv_handle.load_files(vec![safe_url], LoadFileFlag::Append, None).await;
-                }
-                Err(e) => {
-                    log::error!("Failed to normalize URL '{}': {:?}", song.url, e);
-                    if e.to_string().contains("No such file or directory") {
-                        let _ = self
-                            .db
-                            .cmd_tx
-                            .send(Command::Update(UpdateCommand::OfflineRepair))
-                            .await;
-                    }
-                }
+            if let Some(safe_url) = self.mpv_url(song).await {
+                self.mpv_handle.load_files(vec![safe_url], LoadFileFlag::Append, None).await;
             }
         }
 
@@ -256,7 +247,6 @@ impl App {
             return;
         }
         if self.state.queue.is_empty() || tracks.is_empty() {
-            // self.initiate_main_queue_one_track(tracks, skip).await;
             self.initiate_main_queue(tracks, skip).await;
             return;
         }
@@ -295,27 +285,15 @@ impl App {
         }
 
         for song in songs.iter().rev() {
-            match helpers::normalize_mpvsafe_url(&song.url) {
-                Ok(safe_url) => {
-                    self.mpv_handle
-                        .load_files(
-                            vec![safe_url],
-                            LoadFileFlag::InsertAt,
-                            Some(selected_queue_item + 1),
-                        )
-                        .await;
-                    self.state.queue.insert((selected_queue_item + 1) as usize, song.clone());
-                }
-                Err(e) => {
-                    log::error!("Failed to normalize URL '{}': {:?}", song.url, e);
-                    if e.to_string().contains("No such file or directory") {
-                        let _ = self
-                            .db
-                            .cmd_tx
-                            .send(Command::Update(UpdateCommand::OfflineRepair))
-                            .await;
-                    }
-                }
+            if let Some(safe_url) = self.mpv_url(song).await {
+                self.mpv_handle
+                    .load_files(
+                        vec![safe_url],
+                        LoadFileFlag::InsertAt,
+                        Some(selected_queue_item + 1),
+                    )
+                    .await;
+                self.state.queue.insert((selected_queue_item + 1) as usize, song.clone());
             }
         }
     }
@@ -334,7 +312,6 @@ impl App {
             return;
         }
         let selected_queue_item = self.state.selected_queue_item.selected().unwrap_or(0);
-        // if we shift click we only appned the selected track to the playlist
         let Some(track) = tracks.get(skip) else {
             return;
         };
@@ -342,29 +319,10 @@ impl App {
         let song =
             make_track(self.client.as_ref(), &self.downloads_dir, track, true, &self.transcoding);
 
-        match helpers::normalize_mpvsafe_url(&song.url) {
-            Ok(safe_url) => {
-                self.mpv_handle.load_files(vec![safe_url], LoadFileFlag::InsertNext, None).await;
-                self.state.queue.insert(selected_queue_item + 1, song);
-            }
-            Err(e) => {
-                log::error!("Failed to normalize URL '{}': {:?}", song.url, e);
-                if e.to_string().contains("No such file or directory") {
-                    let _ =
-                        self.db.cmd_tx.send(Command::Update(UpdateCommand::OfflineRepair)).await;
-                }
-            }
+        if let Some(safe_url) = self.mpv_url(&song).await {
+            self.mpv_handle.load_files(vec![safe_url], LoadFileFlag::InsertNext, None).await;
+            self.state.queue.insert(selected_queue_item + 1, song);
         }
-
-        // get the track-list
-        // let count: i64 = mpv.mpv.get_property("playlist/count").unwrap_or(0);
-        // let track_list: Vec<MpvNode> = Vec::with_capacity(count as usize);
-        // println!("{:?}", count);
-
-        // let second: String = mpv.mpv.get_property("playlist/1/filename").unwrap_or("".to_string());
-        // println!("So these wont be the same sad sad {second}{:?}", self.state.queue.get(1).unwrap().url);
-        // // compare the strings
-        // println!("{:?}", self.state.queue.get(1).unwrap().url == second);
     }
 
     /// Takes the album explicitly rather than reading the cursor, and its tracks from the model, so

@@ -5,7 +5,7 @@ use crate::{
     client::{Album, Artist, Client, DiscographySong, Lyric, Playlist},
     database::database::data_updater,
     popup::PopupMenu,
-    tui,
+    text, tui,
     tui::PendingReveal,
 };
 use ratatui::widgets::ScrollbarState;
@@ -57,13 +57,22 @@ impl<'r> FromRow<'r, sqlx::sqlite::SqliteRow> for DownloadStatus {
 
 impl tui::App {
     pub async fn handle_database_events(&mut self) -> Result<(), Box<dyn std::error::Error>> {
-        let status = self.db.status_rx.try_recv();
-        match status {
-            Ok(status) => self.handle_database_status(status).await,
-            Err(_) => return Ok(()),
+        // drain them all, one per tick costs a frame per message
+        while let Ok(status) = self.db.status_rx.try_recv() {
+            self.handle_database_status(status).await;
+            self.dirty = true;
         }
-        self.dirty = true;
+        self.poll_album_covers();
         Ok(())
+    }
+
+    /// Mirror a track's download state into whichever of the open lists hold it.
+    fn set_download_status(&mut self, id: &str, status: DownloadStatus) {
+        for tracks in [&mut self.tracks, &mut self.album_tracks, &mut self.playlist_tracks] {
+            if let Some(track) = tracks.iter_mut().find(|t| t.id == id) {
+                track.download_status = status.clone();
+            }
+        }
     }
 
     async fn handle_database_status(&mut self, status: Status) {
@@ -77,6 +86,7 @@ impl tui::App {
                         return;
                     }
                 };
+                self.album_covers.downloaded(&item_id);
                 let current_song =
                     match self.state.queue.get(self.state.current_playback_state.current_index) {
                         Some(s) => s.clone(),
@@ -106,57 +116,32 @@ impl tui::App {
                 }
             }
             Status::TrackQueued { id } => {
-                if let Some(track) = self.tracks.iter_mut().find(|t| t.id == id) {
-                    track.download_status = DownloadStatus::Queued;
-                }
-                if let Some(track) = self.album_tracks.iter_mut().find(|t| t.id == id) {
-                    track.download_status = DownloadStatus::Queued;
-                }
-                if let Some(track) = self.playlist_tracks.iter_mut().find(|t| t.id == id) {
-                    track.download_status = DownloadStatus::Queued;
-                }
+                self.set_download_status(&id, DownloadStatus::Queued);
             }
             Status::TrackDownloaded { id } => {
                 if let Some(download_item) = &mut self.download_item {
                     download_item.progress = 100.0;
+                    download_item.done += 1;
                 }
-                if let Some(track) = self.tracks.iter_mut().find(|t| t.id == id) {
-                    track.download_status = DownloadStatus::Downloaded;
-                }
-                if let Some(track) = self.album_tracks.iter_mut().find(|t| t.id == id) {
-                    track.download_status = DownloadStatus::Downloaded;
-                }
-                if let Some(track) = self.playlist_tracks.iter_mut().find(|t| t.id == id) {
-                    track.download_status = DownloadStatus::Downloaded;
-                }
+                self.set_download_status(&id, DownloadStatus::Downloaded);
             }
-            Status::TrackDownloading { track } => {
-                self.download_item = Some(DownloadItem { name: track.name, progress: 0.0 });
+            Status::TrackDownloading { track, remaining } => {
+                let done = self.download_item.as_ref().map_or(0, |d| d.done);
+                self.download_item = Some(DownloadItem {
+                    name: track.name,
+                    progress: 0.0,
+                    done,
+                    total: done + remaining,
+                });
                 if let Some(PopupMenu::GlobalRoot { downloading, .. }) =
                     &mut self.popup.current_menu
                 {
                     *downloading = true;
                 }
-                if let Some(track) = self.tracks.iter_mut().find(|t| t.id == track.id) {
-                    track.download_status = DownloadStatus::Downloading;
-                }
-                if let Some(track) = self.album_tracks.iter_mut().find(|t| t.id == track.id) {
-                    track.download_status = DownloadStatus::Downloading;
-                }
-                if let Some(track) = self.playlist_tracks.iter_mut().find(|t| t.id == track.id) {
-                    track.download_status = DownloadStatus::Downloading;
-                }
+                self.set_download_status(&track.id, DownloadStatus::Downloading);
             }
             Status::TrackDeleted { id } => {
-                if let Some(track) = self.tracks.iter_mut().find(|t| t.id == id) {
-                    track.download_status = DownloadStatus::NotDownloaded;
-                }
-                if let Some(track) = self.album_tracks.iter_mut().find(|t| t.id == id) {
-                    track.download_status = DownloadStatus::NotDownloaded;
-                }
-                if let Some(track) = self.playlist_tracks.iter_mut().find(|t| t.id == id) {
-                    track.download_status = DownloadStatus::NotDownloaded;
-                }
+                self.set_download_status(&id, DownloadStatus::NotDownloaded);
 
                 if self.client.is_some() {
                     return;
@@ -168,12 +153,8 @@ impl tui::App {
                     || self.album_tracks.is_empty()
                     || self.playlist_tracks.is_empty()
                 {
-                    self.original_artists =
-                        get_artists_with_tracks(&self.db.pool).await.unwrap_or_default();
-                    self.original_albums =
-                        get_albums_with_tracks(&self.db.pool).await.unwrap_or_default();
-                    self.original_playlists =
-                        get_playlists_with_tracks(&self.db.pool).await.unwrap_or_default();
+                    (self.original_artists, self.original_albums, self.original_playlists) =
+                        Self::init_library(&self.db.pool, false).await;
                     self.reorder_lists();
                 }
             }
@@ -205,7 +186,7 @@ impl tui::App {
                     .await
                     {
                         Ok(tracks) if !tracks.is_empty() => {
-                            let album_order = crate::helpers::extract_album_order(&self.tracks);
+                            let album_order = self.discography_album_ids();
                             self.group_tracks_into_albums(tracks, Some(album_order));
                         }
                         _ => {}
@@ -244,6 +225,7 @@ impl tui::App {
                     self.apply_default_collapse();
                     match pending_reveal {
                         Some(PendingReveal::Track(id)) => self.reveal_track(&id),
+                        Some(PendingReveal::Land(id)) => self.land_on_track(&id),
                         Some(PendingReveal::Album(id)) => self.reveal_album(&id),
                         None => {}
                     }
@@ -345,12 +327,8 @@ impl tui::App {
             }
             Status::UpdateFinished => {
                 if self.client.is_none() {
-                    self.original_artists =
-                        get_artists_with_tracks(&self.db.pool).await.unwrap_or_default();
-                    self.original_albums =
-                        get_albums_with_tracks(&self.db.pool).await.unwrap_or_default();
-                    self.original_playlists =
-                        get_playlists_with_tracks(&self.db.pool).await.unwrap_or_default();
+                    (self.original_artists, self.original_albums, self.original_playlists) =
+                        Self::init_library(&self.db.pool, false).await;
                     self.reorder_lists();
                 }
                 self.db_updating = false;
@@ -374,7 +352,6 @@ impl tui::App {
                         track.user_data = user_data.clone();
                     }
                 }
-                self.dirty = true;
             }
             Status::Error { error } => {
                 log::error!("background error: {}", error);
@@ -473,8 +450,8 @@ impl tui::App {
     }
 }
 
-/// ------------ migrations ------------
-///
+// ------------ migrations ------------
+
 pub async fn run_migrations(pool: &Pool<Sqlite>) -> Result<(), sqlx::Error> {
     let before = applied_versions(pool).await?;
 
@@ -605,16 +582,19 @@ pub async fn query_download_track(
             id,
             album_id,
             download_status,
-            track
-        ) VALUES (?, ?, ?, ?)
+            track,
+            queued_at
+        ) VALUES (?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE
-          SET download_status = excluded.download_status;
+          SET download_status = excluded.download_status,
+              queued_at = excluded.queued_at;
         "#,
     )
     .bind(&track.id)
     .bind(&track.album_id)
     .bind(DownloadStatus::Queued.to_string())
     .bind(serde_json::to_string(track)?)
+    .bind(SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64))
     .execute(pool)
     .await?;
 
@@ -670,6 +650,8 @@ pub async fn query_download_tracks(
         track.download_status = DownloadStatus::Queued;
     });
 
+    let queued_at =
+        SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
     let mut tx = pool.begin().await?;
 
     for track in tracks {
@@ -679,16 +661,19 @@ pub async fn query_download_tracks(
                 id,
                 album_id,
                 download_status,
-                track
-            ) VALUES (?, ?, ?, ?)
+                track,
+                queued_at
+            ) VALUES (?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE
-              SET download_status = excluded.download_status;
+              SET download_status = excluded.download_status,
+                  queued_at = excluded.queued_at;
             "#,
         )
         .bind(&track.id)
         .bind(&track.album_id)
         .bind(DownloadStatus::Queued.to_string())
         .bind(serde_json::to_string(&track)?)
+        .bind(queued_at)
         .execute(&mut *tx)
         .await?;
 
@@ -815,8 +800,6 @@ pub async fn get_lyrics(
     Ok(lyrics)
 }
 
-/// Query for all artists that have at least one track in the database
-///
 pub async fn get_all_artists(pool: &SqlitePool) -> Result<Vec<Artist>, Box<dyn std::error::Error>> {
     let libs = selected_library_ids(pool).await;
 
@@ -1273,7 +1256,7 @@ pub async fn get_playlist(
 pub async fn get_artists_with_tracks(
     pool: &SqlitePool,
 ) -> Result<Vec<Artist>, Box<dyn std::error::Error>> {
-    let libs = selected_library_ids(pool).await; // adjust path if needed
+    let libs = selected_library_ids(pool).await;
 
     let records: Vec<(String,)> = if libs.is_empty() {
         vec![]
@@ -1374,6 +1357,7 @@ pub async fn get_playlists_with_tracks(
     Ok(playlists)
 }
 
+/// Downloaded tracks whose title, album or artists contain `search_term`.
 pub async fn get_tracks(
     pool: &SqlitePool,
     search_term: &str,
@@ -1389,15 +1373,13 @@ pub async fn get_tracks(
         r#"
         SELECT track
         FROM tracks
-        WHERE track LIKE ?
-          AND download_status = 'Downloaded'
+        WHERE download_status = 'Downloaded'
           AND library_id IN ({})
         "#,
         placeholders
     );
 
-    let mut query =
-        sqlx::query_as::<_, (String,)>(sqlx::AssertSqlSafe(sql)).bind(format!("%{}%", search_term));
+    let mut query = sqlx::query_as::<_, (String,)>(sqlx::AssertSqlSafe(sql));
 
     for lib in libs {
         query = query.bind(lib);
@@ -1405,9 +1387,17 @@ pub async fn get_tracks(
 
     let rows = query.fetch_all(pool).await?;
 
+    // filtered here because LIKE only ignores ASCII case
+    let term = text::fold(search_term);
     let tracks = rows
         .into_iter()
-        .map(|(json,)| serde_json::from_str::<DiscographySong>(&json).unwrap())
+        .filter_map(|(json,)| serde_json::from_str::<DiscographySong>(&json).ok())
+        .filter(|track| {
+            [&track.name, &track.album, &track.album_artist]
+                .into_iter()
+                .chain(&track.artists)
+                .any(|field| text::fold(field).contains(&term))
+        })
         .collect();
 
     Ok(tracks)
@@ -1448,8 +1438,8 @@ pub async fn get_tracks_by_ids(
     Ok(tracks)
 }
 
-/// Favorite toggles
-///
+// ------------ favorite toggles ------------
+
 pub async fn set_favorite_track(
     pool: &SqlitePool,
     track_id: &String,
@@ -1481,7 +1471,7 @@ pub async fn set_favorite_album(
     let mut tx_db = pool.begin().await?;
     sqlx::query(
         r#"
-            UPDATE album
+            UPDATE albums
             SET album = json_set(album, '$.UserData.IsFavorite', json(?))
             WHERE id = ?
         "#,

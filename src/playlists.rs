@@ -1,16 +1,19 @@
 /* --------------------------
 The playlists tab is rendered here.
+    - Editing playlists lives here too: reordering, removing and adding tracks.
 -------------------------- */
 
+use crate::client::{DiscographySong, Playlist};
+use crate::database::database::{Command, MembershipCommand, UpdateCommand};
+use crate::helpers::{playlist_add_diff, playlist_track_key, summarize_names, LogErr};
 use crate::keyboard::*;
 use crate::select::SelectPane;
 use crate::tui::App;
-use crate::{database::extension::DownloadStatus, helpers};
+use crate::{helpers, ui};
 
 use crate::config::LyricsVisibility;
+use crate::text::search_ranked_refs;
 use ratatui::{prelude::*, widgets::*, Frame};
-
-type PaneChunks = std::rc::Rc<[Rect]>;
 
 impl App {
     pub fn render_playlists(&mut self, app_container: Rect, frame: &mut Frame) {
@@ -22,14 +25,9 @@ impl App {
         let large_art = self.preferences.player_layout().large_cover() && !is_vertical;
 
         let (left, center, right) = if is_vertical {
-            let chunks = self.build_vertical_chunks(app_container);
-            let left: std::rc::Rc<[Rect]> = std::rc::Rc::from(vec![chunks[0]]);
-            let center: std::rc::Rc<[Rect]> = std::rc::Rc::from(vec![chunks[1], chunks[5]]);
-            let right: std::rc::Rc<[Rect]> =
-                std::rc::Rc::from(vec![chunks[2], chunks[3], chunks[4]]);
-            (left, center, right)
+            self.build_vertical_chunks(app_container)
         } else {
-            self.build_playlists_horizontal_chunks(app_container, frame)
+            self.build_horizontal_chunks(app_container, frame)
         };
 
         let list_focused = self.state.active_section == ActiveSection::List;
@@ -68,10 +66,7 @@ impl App {
                     Style::default().fg(self.theme.resolve(&self.theme.foreground))
                 };
 
-                // underline the matching search subsequence ranges
                 let mut item = Text::default();
-                let mut last_end = 0;
-
                 if playlist.user_data.is_favorite {
                     item.push_span(Span::styled(
                         format!("{} ", self.symbols.favorite),
@@ -79,25 +74,13 @@ impl App {
                     ));
                 }
 
-                let all_subsequences = crate::helpers::find_all_subsequences(
+                // underline the matching search subsequence ranges
+                let matches = crate::text::find_all_subsequences(
                     &self.state.playlists_search_term,
                     &playlist.name,
                 );
-                for (start, end) in all_subsequences {
-                    if last_end < start {
-                        item.push_span(Span::styled(&playlist.name[last_end..start], base_style));
-                    }
-
-                    item.push_span(Span::styled(
-                        &playlist.name[start..end],
-                        base_style.underlined(),
-                    ));
-
-                    last_end = end;
-                }
-
-                if last_end < playlist.name.len() {
-                    item.push_span(Span::styled(&playlist.name[last_end..], base_style));
+                for span in ui::highlight_matches(&playlist.name, &matches, base_style) {
+                    item.push_span(span);
                 }
 
                 let count = match playlist.child_count {
@@ -153,12 +136,7 @@ impl App {
 
         frame.render_stateful_widget(list, left[0], &mut view_state);
 
-        helpers::render_scrollbar(
-            frame,
-            left[0],
-            &mut self.state.playlists_scroll_state,
-            &self.theme,
-        );
+        ui::render_scrollbar(frame, left[0], &mut self.state.playlists_scroll_state, &self.theme);
 
         let track_block = self.pane_block(tracks_focused);
         let track_highlight_style = self.selection_style(tracks_focused);
@@ -191,53 +169,13 @@ impl App {
                 let select_mode = self.select.is_active_in(SelectPane::Playlist);
                 let is_selected = select_mode
                     && self.select.is_selected(&crate::helpers::playlist_track_key(track));
-                let all_subsequences = crate::helpers::find_all_subsequences(
+                let all_subsequences = crate::text::find_all_subsequences(
                     &self.state.playlist_tracks_search_term,
                     &track.name,
                 );
 
                 let dimmed = select_mode && !is_selected;
-                let color = if dimmed {
-                    self.theme.resolve(&self.theme.foreground_dim)
-                } else if track.id == self.active_song_id {
-                    self.theme.primary_color
-                } else if track.disliked {
-                    self.theme.resolve(&self.theme.foreground_dim)
-                } else {
-                    self.theme.resolve(&self.theme.foreground)
-                };
-
-                let number_color = if dimmed || track.disliked {
-                    self.theme.resolve(&self.theme.foreground_dim)
-                } else if track.id == self.active_song_id {
-                    self.theme.primary_color
-                } else if is_selected {
-                    self.theme.resolve(&self.theme.foreground)
-                } else {
-                    self.theme.resolve(&self.theme.foreground_dim)
-                };
-
-                let mut title = vec![];
-                let mut last_end = 0;
-                for (start, end) in &all_subsequences {
-                    if &last_end < start {
-                        title.push(Span::styled(
-                            &track.name[last_end..*start],
-                            Style::default().fg(color),
-                        ));
-                    }
-
-                    title.push(Span::styled(
-                        &track.name[*start..*end],
-                        Style::default().fg(color).underlined(),
-                    ));
-
-                    last_end = *end;
-                }
-
-                if last_end < track.name.len() {
-                    title.push(Span::styled(&track.name[last_end..], Style::default().fg(color)));
-                }
+                let (color, number_color) = self.track_colors(track, dimmed, is_selected);
 
                 let mut cells = vec![];
                 if select_mode {
@@ -254,48 +192,16 @@ impl App {
                 cells.push(Cell::from(if all_subsequences.is_empty() {
                     track.name.to_string().into()
                 } else {
-                    Line::from(title)
+                    Line::from(ui::highlight_matches(
+                        &track.name,
+                        &all_subsequences,
+                        Style::default().fg(color),
+                    ))
                 }));
                 cells.push(Cell::from(track.artists.join(", ")));
                 cells.push(Cell::from(track.album.clone()));
 
-                // ⇊
-                if self.client.is_some() {
-                    cells.push(Cell::from(match track.download_status {
-                        DownloadStatus::Downloaded => Line::from(self.symbols.downloaded.as_str()),
-                        DownloadStatus::Queued => Line::from(self.symbols.queued.as_str()),
-                        DownloadStatus::Downloading => {
-                            Line::from(self.spinner_stages[self.spinner].as_str())
-                        }
-                        DownloadStatus::NotDownloaded => Line::from(""),
-                    }));
-                }
-                // ♥ - dims along with the rest of the row it sits on
-                cells.push(
-                    Cell::from(if track.user_data.is_favorite {
-                        &self.symbols.favorite
-                    } else {
-                        ""
-                    })
-                    .style(Style::default().fg(if dimmed {
-                        self.theme.resolve(&self.theme.foreground_dim)
-                    } else {
-                        self.theme.primary_color
-                    })),
-                );
-                // ♪
-                if show_lyrics_column {
-                    cells.push(Cell::from(if track.has_lyrics {
-                        self.symbols.lyrics.as_str()
-                    } else {
-                        ""
-                    }));
-                }
-                cells.push(Cell::from(format!("{}", track.user_data.play_count)));
-                cells.push(Cell::from(
-                    Text::from(helpers::format_ticks(track.run_time_ticks))
-                        .alignment(Alignment::Right),
-                ));
+                self.push_track_status_cells(&mut cells, track, dimmed, show_lyrics_column);
 
                 let mut row_style = Style::default().fg(color);
                 if track.id == self.active_song_id {
@@ -326,18 +232,7 @@ impl App {
         widths.push(Constraint::Percentage(50)); // title and track even width
         widths.push(Constraint::Percentage(25));
         widths.push(Constraint::Percentage(25));
-        // ⇊
-        if self.client.is_some() {
-            widths.push(Constraint::Length(1));
-        }
-        // ♥
-        widths.push(Constraint::Length(1));
-        if show_lyrics_column {
-            widths.push(Constraint::Length(1));
-        }
-        widths.push(Constraint::Length(5));
-        widths.push(Constraint::Length("Duration".len() as u16));
-        widths.push(Constraint::Length(2)); // scrollbar compensation
+        self.push_track_status_widths(&mut widths, show_lyrics_column, "Duration".len() as u16);
 
         if self.playlist_tracks.is_empty() {
             // show a spinner while the playlist is being fetched
@@ -380,15 +275,7 @@ impl App {
             header_cells.push("Title");
             header_cells.push("Artist");
             header_cells.push("Album");
-            if self.client.is_some() {
-                header_cells.push(&self.symbols.downloaded);
-            }
-            header_cells.push(&self.symbols.favorite);
-            if show_lyrics_column {
-                header_cells.push(self.symbols.lyrics.as_str());
-            }
-            header_cells.push("Plays");
-            header_cells.push("Duration");
+            self.push_track_status_header(&mut header_cells, show_lyrics_column);
 
             let table = Table::new(items, widths)
                 .block(
@@ -494,7 +381,7 @@ impl App {
             }
         }
 
-        helpers::render_scrollbar(
+        ui::render_scrollbar(
             frame,
             center[0],
             &mut self.state.playlist_tracks_scroll_state,
@@ -506,61 +393,385 @@ impl App {
 
         self.create_popup(frame);
     }
+}
 
-    fn build_playlists_horizontal_chunks(
-        &mut self,
-        app_container: Rect,
-        frame: &mut Frame,
-    ) -> (PaneChunks, PaneChunks, PaneChunks) {
-        let outer_layout = Layout::default()
-            .direction(Direction::Horizontal)
-            .constraints(vec![
-                Constraint::Percentage(self.preferences.horizontal_pane_ratios.0),
-                Constraint::Percentage(self.preferences.horizontal_pane_ratios.1),
-                Constraint::Percentage(self.preferences.horizontal_pane_ratios.2),
-            ])
-            .split(app_container);
+impl App {
+    pub fn move_playlist_edit_step(&mut self, direction: i32) {
+        if self.client.is_none() {
+            // this is an online-only feature
+            self.warn("Reordering needs a connection");
+            return;
+        }
+        // make sure we don't let the user edit while a fetch is ongoing
+        if self.playlist_incomplete || self.playlist_stale {
+            self.warn("Playlist is still loading");
+            return;
+        }
+        if !self.playlist_editing && !self.begin_playlist_edit() {
+            return;
+        }
 
-        let left = self.render_artwork_pane(frame, outer_layout[0]);
+        let idx = self.state.selected_playlist_track.selected().unwrap_or(0);
 
-        let center = Layout::default()
-            .direction(Direction::Vertical)
-            .constraints(vec![
-                Constraint::Percentage(100),
-                Constraint::Length(self.player_height()),
-            ])
-            .split(outer_layout[1]);
+        let new_idx = (idx as i32 + direction) as isize;
+        if new_idx < 0 || new_idx >= self.playlist_tracks.len() as isize {
+            return;
+        }
 
-        let has_lyrics = self.lyrics.as_ref().is_some_and(|(_, l, _)| !l.is_empty());
-        let show_panel = self.show_lyrics_panel();
+        let new_idx = new_idx as usize;
 
-        let lyrics_slot_constraints = if show_panel {
-            if has_lyrics && self.lyrics.as_ref().is_some_and(|(_, l, _)| l.len() != 1) {
-                vec![
-                    Constraint::Percentage(68),
-                    Constraint::Percentage(32),
-                    Constraint::Min(if self.download_item.is_some() { 3 } else { 0 }),
-                ]
-            } else {
-                vec![
-                    Constraint::Min(3),
-                    Constraint::Percentage(100),
-                    Constraint::Min(if self.download_item.is_some() { 3 } else { 0 }),
-                ]
-            }
-        } else {
-            vec![
-                Constraint::Min(0),
-                Constraint::Percentage(100),
-                Constraint::Min(if self.download_item.is_some() { 3 } else { 0 }),
-            ]
+        // swap with neighbor (item keeps moving)
+        self.playlist_tracks.swap(idx, new_idx);
+        self.renumber_playlist_positions();
+        self.select_by_index(Selectable::PlaylistTrack, new_idx);
+    }
+
+    /// Keep `playlist_position` equal to the entry's index after mutating `playlist_tracks`.
+    pub(crate) fn renumber_playlist_positions(&mut self) {
+        for (i, track) in self.playlist_tracks.iter_mut().enumerate() {
+            track.playlist_position = i as i64;
+        }
+    }
+
+    /// Start a reorder at the cursor. Returns false (and warns) for a repeated track, which the
+    /// server's Move endpoint can't address unambiguously.
+    fn begin_playlist_edit(&mut self) -> bool {
+        if self.playlist_editing
+            || self.select.is_active()
+            || !self.state.playlist_tracks_search_term.is_empty()
+        {
+            return false;
+        }
+
+        let idx = self.state.selected_playlist_track.selected().unwrap_or(0);
+        let Some(track) = self.playlist_tracks.get(idx) else {
+            return false;
         };
 
-        let right = Layout::default()
-            .direction(Direction::Vertical)
-            .constraints(lyrics_slot_constraints)
-            .split(outer_layout[2]);
+        let copies = self.playlist_tracks.iter().filter(|t| t.id == track.id).count();
+        if copies > 1 {
+            let name = track.name.clone();
+            self.warn(format!(
+                "'{}' appears {} times — the server cannot move one copy",
+                name, copies
+            ));
+            return false;
+        }
 
-        (left, center, right)
+        self.playlist_editing = true;
+        self.playlist_edit_origin_index = Some(idx);
+        true
+    }
+
+    pub fn cancel_playlist_edit(&mut self) {
+        if !self.playlist_editing {
+            return;
+        }
+
+        let Some(origin) = self.playlist_edit_origin_index else {
+            return;
+        };
+
+        // The dragged entry stays selected, so the cursor is its current index.
+        let current = self.state.selected_playlist_track.selected().unwrap_or(origin);
+        if current < self.playlist_tracks.len() {
+            let item = self.playlist_tracks.remove(current);
+            let origin = origin.min(self.playlist_tracks.len());
+            self.playlist_tracks.insert(origin, item);
+        }
+        self.renumber_playlist_positions();
+        self.select_by_index(Selectable::PlaylistTrack, origin);
+
+        self.playlist_editing = false;
+        self.playlist_edit_origin_index = None;
+    }
+
+    pub async fn commit_playlist_edit(&mut self) {
+        if !self.playlist_editing {
+            return;
+        }
+
+        let Some(client) = self.client.as_ref() else { return };
+
+        let playlist_id = self.state.current_playlist.id.clone();
+
+        // the cursor is the entry's new index; the client call needs the media id
+        let new_index = self
+            .state
+            .selected_playlist_track
+            .selected()
+            .unwrap_or(self.playlist_edit_origin_index.unwrap_or(0));
+        let Some(media_id) = self.playlist_tracks.get(new_index).map(|t| t.id.clone()) else {
+            self.playlist_editing = false;
+            self.playlist_edit_origin_index = None;
+            return;
+        };
+
+        let moved = client
+            .move_playlist_item(&media_id, &playlist_id, new_index)
+            .await
+            .is_ok_and(|resp| resp.status().is_success());
+
+        // mirror the new order locally; without this the pane re-reads the old positions out of
+        // sqlite the next time the playlist is opened
+        if moved {
+            let track_ids: Vec<String> =
+                self.playlist_tracks.iter().map(|t| t.id.clone()).collect();
+            let _ = self
+                .db
+                .cmd_tx
+                .send(Command::Membership(MembershipCommand::Reorder {
+                    playlist_id: playlist_id.clone(),
+                    track_ids,
+                }))
+                .await;
+            self.renumber_playlist_positions();
+        }
+
+        self.playlist_editing = false;
+        self.playlist_edit_origin_index = None;
+    }
+
+    /// Ask for confirmation before removing every selected track from the current playlist.
+    pub fn request_playlist_selection_removal(&mut self) {
+        if !self.select.is_active_in(SelectPane::Playlist) || self.select.is_empty() {
+            return;
+        }
+        if self.state.current_playlist.id.is_empty() {
+            return;
+        }
+
+        self.popup.global = false;
+        self.state.last_section = self.state.active_section;
+        self.state.active_section = ActiveSection::Popup;
+        let order: Vec<String> = self.playlist_tracks.iter().map(playlist_track_key).collect();
+        self.popup.current_menu = Some(crate::popup::PopupMenu::PlaylistTracksRemove {
+            keys: self.select.ordered_keys(&order),
+            playlist_name: self.state.current_playlist.name.clone(),
+            playlist_id: self.state.current_playlist.id.clone(),
+        });
+        self.popup.selected.select(Some(1));
+    }
+
+    /// Remove the tracks named by the given entry-position keys; all copies of a track go.
+    pub async fn remove_playlist_tracks(&mut self, keys: Vec<String>) {
+        if keys.is_empty() {
+            return;
+        }
+
+        let Some(client) = self.client.as_ref() else { return };
+        let playlist_id = self.state.current_playlist.id.clone();
+        if playlist_id.is_empty() {
+            return;
+        }
+        let playlist_name = self.state.current_playlist.name.clone();
+
+        let mut unique_ids: Vec<String> = Vec::new();
+        for t in self.playlist_tracks.iter().filter(|t| keys.contains(&playlist_track_key(t))) {
+            if !unique_ids.contains(&t.id) {
+                unique_ids.push(t.id.clone());
+            }
+        }
+
+        let mut removed_ids: Vec<String> = Vec::new();
+        for id in &unique_ids {
+            // a refused removal is still an Ok response
+            let res = client.remove_from_playlist(id, &playlist_id).await;
+            if res.and_then(|r| r.error_for_status()).is_ok() {
+                removed_ids.push(id.clone());
+            }
+        }
+        let removed_ok = removed_ids.len();
+
+        if removed_ok > 0 {
+            let duplicate_names: Vec<String> = removed_ids
+                .iter()
+                .filter_map(|id| {
+                    let mut copies = self.playlist_tracks.iter().filter(|t| &t.id == id);
+                    let first = copies.next()?;
+                    let n = 1 + copies.count();
+                    (n > 1).then(|| format!("'{}' ×{}", first.name, n))
+                })
+                .collect();
+
+            let before = self.playlist_tracks.len();
+            self.playlist_tracks.retain(|t| !removed_ids.contains(&t.id));
+            let rows_removed = before - self.playlist_tracks.len();
+            self.renumber_playlist_positions();
+            self.select_by_index(Selectable::PlaylistTrack, 0);
+
+            // server drops every copy
+            let _ = self
+                .db
+                .cmd_tx
+                .send(Command::Membership(MembershipCommand::RemoveTracks {
+                    playlist_id: playlist_id.clone(),
+                    track_ids: removed_ids,
+                }))
+                .await;
+            let _ = self
+                .db
+                .cmd_tx
+                .send(Command::Update(UpdateCommand::Playlist { playlist_id: playlist_id.clone() }))
+                .await;
+
+            if !duplicate_names.is_empty() {
+                self.warn(format!(
+                    "Removed all copies of {} from {}",
+                    duplicate_names.join(", "),
+                    playlist_name
+                ));
+            } else if removed_ok < unique_ids.len() {
+                self.warn(format!(
+                    "Removed {} of {} tracks from {}",
+                    removed_ok,
+                    unique_ids.len(),
+                    playlist_name
+                ));
+            } else {
+                self.notify(format!(
+                    "Removed {} track{} from {}",
+                    rows_removed,
+                    if rows_removed == 1 { "" } else { "s" },
+                    playlist_name
+                ));
+            }
+        } else {
+            self.warn(format!("Could not remove tracks from {}", playlist_name));
+        }
+
+        self.exit_select_mode();
+    }
+
+    /// Used to show an optimistic result before the server round trip has been reconciled.
+    fn tracks_from_memory(&self, ids: &[String]) -> Vec<DiscographySong> {
+        ids.iter()
+            .filter_map(|id| {
+                self.tracks
+                    .iter()
+                    .chain(self.album_tracks.iter())
+                    .chain(self.playlist_tracks.iter())
+                    .chain(self.search_result_tracks.iter())
+                    .find(|t| &t.id == id && !t.is_album_header())
+                    .cloned()
+            })
+            .collect()
+    }
+
+    /// Track ids as the server holds them now; `None` if that snapshot can't be read.
+    async fn playlist_ids_on_server(&self, playlist_id: &str) -> Option<Vec<String>> {
+        let client = self.client.as_ref()?;
+        client.playlist_track_ids(playlist_id).await.log_err("playlist snapshot").ok()?
+    }
+
+    /// Add every selected track to the chosen playlist, then leave select mode.
+    pub(crate) async fn add_selection_to_playlist(
+        &mut self,
+        track_ids: &[String],
+        playlists: &[Playlist],
+        playlist_id: &str,
+    ) {
+        let Some(playlist) = playlists.iter().find(|p| p.id == playlist_id) else {
+            return;
+        };
+
+        let Some(client) = self.client.as_ref() else {
+            return;
+        };
+
+        if track_ids.is_empty() {
+            return;
+        }
+
+        // Jellyfin reports success even when it drops the request; snapshot around it to
+        // learn what actually landed.
+        let before = self.playlist_ids_on_server(playlist_id).await;
+
+        let ok = client
+            .add_to_playlist(track_ids, playlist_id)
+            .await
+            .log_err("add to playlist")
+            .is_ok_and(|resp| resp.status().is_success());
+
+        if !ok {
+            self.set_generic_message(
+                "Error adding tracks",
+                &format!("Failed to add selected tracks to playlist {}.", playlist.name),
+            );
+            self.exit_select_mode();
+            return;
+        }
+
+        let after = self.playlist_ids_on_server(playlist_id).await;
+        let (added, skipped) = match (&before, &after) {
+            (Some(before), Some(after)) => playlist_add_diff(before, after, track_ids),
+            _ => (track_ids.to_vec(), Vec::new()),
+        };
+
+        let membership = match after {
+            Some(after) if before.is_some() => MembershipCommand::Replace {
+                playlist_id: playlist_id.to_string(),
+                track_ids: after,
+            },
+            _ => MembershipCommand::AddTracks {
+                playlist_id: playlist_id.to_string(),
+                track_ids: added.clone(),
+            },
+        };
+        let _ = self
+            .db
+            .cmd_tx
+            .send(Command::Membership(membership))
+            .await
+            .log_dbg("mirror playlist membership");
+        let _ = self
+            .db
+            .cmd_tx
+            .send(Command::Update(UpdateCommand::Playlist { playlist_id: playlist_id.to_string() }))
+            .await;
+
+        // `playlist()` short-circuits when the id hasn't changed, so a playlist that is
+        // already open would keep showing the pre-add list until something else evicted it
+        if self.state.current_playlist.id == playlist_id && !added.is_empty() {
+            let mut appended = self.tracks_from_memory(&added);
+            self.playlist_tracks.append(&mut appended);
+            self.renumber_playlist_positions();
+            self.state.playlist_tracks_scroll_state =
+                ratatui::widgets::ScrollbarState::new(self.playlist_tracks.len());
+        }
+
+        self.close_popup();
+
+        let mut skipped_names: Vec<String> = Vec::new();
+        for track in self.tracks_from_memory(&skipped) {
+            if !skipped_names.contains(&track.name) {
+                skipped_names.push(track.name);
+            }
+        }
+        let skipped_label = if skipped_names.is_empty() {
+            format!("{} track{}", skipped.len(), if skipped.len() == 1 { "" } else { "s" })
+        } else {
+            summarize_names(&skipped_names)
+        };
+        if added.is_empty() {
+            self.warn(format!("Already in {}: {}", playlist.name, skipped_label));
+        } else if skipped.is_empty() {
+            self.notify(format!(
+                "Added {} track{} to {}",
+                added.len(),
+                if added.len() == 1 { "" } else { "s" },
+                playlist.name
+            ));
+        } else {
+            self.warn(format!(
+                "Added {} track{} to {} ({} already in the playlist)",
+                added.len(),
+                if added.len() == 1 { "" } else { "s" },
+                playlist.name,
+                skipped_label
+            ));
+        }
+
+        self.exit_select_mode();
     }
 }

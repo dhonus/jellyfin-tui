@@ -10,6 +10,8 @@ use media_controls::LoopStatus;
 use std::time::Duration;
 use tokio::time::Instant;
 
+const SLEEP_TIMER_FADE_SECS: f64 = 20.0;
+
 impl App {
     // WS command handling
     pub async fn handle_remote_commands(&mut self) {
@@ -91,13 +93,7 @@ impl App {
                     self.mpv_handle.play_index(start_index).await;
                 }
 
-                RemoteCommand::PlayPause => {
-                    if self.paused {
-                        self.play().await;
-                    } else {
-                        self.pause().await;
-                    }
-                }
+                RemoteCommand::PlayPause => self.play_pause().await,
 
                 RemoteCommand::Stop => {
                     self.stop().await;
@@ -146,6 +142,14 @@ impl App {
         let _ = self.report_progress_if_needed().await.log_dbg("report progress");
 
         self.update_mpris_position(self.state.current_playback_state.position);
+    }
+
+    pub async fn play_pause(&mut self) {
+        if self.paused {
+            self.play().await;
+        } else {
+            self.pause().await;
+        }
     }
 
     pub async fn stop(&mut self) {
@@ -295,15 +299,7 @@ impl App {
         self.state.active_section = ActiveSection::Popup;
         self.popup.current_menu = self.preferences.preferred_global_shuffle.clone();
         if self.popup.current_menu.is_none() {
-            self.popup.current_menu = Some(PopupMenu::GlobalShuffle(ShuffleConfig {
-                tracks_n: 100,
-                only_played: true,
-                only_unplayed: false,
-                only_favorite: false,
-                only_downloaded: false,
-                year_from: None,
-                year_to: None,
-            }));
+            self.popup.current_menu = Some(PopupMenu::GlobalShuffle(ShuffleConfig::default()));
         }
         self.popup.global = true;
         self.popup.selected.select_last();
@@ -358,5 +354,55 @@ impl App {
 
         self.sleep_timer = None;
         self.dirty = true;
+    }
+
+    pub(crate) async fn handle_sleep_timer(&mut self) {
+        let Some(timer) = self.sleep_timer else {
+            return;
+        };
+
+        match timer {
+            SleepTimer::At(deadline) => {
+                let now = Instant::now();
+
+                if now >= deadline {
+                    self.pause().await;
+
+                    if let Some(base) = self.sleep_timer_original_volume.take() {
+                        self.mpv_handle.set_volume(base).await;
+                        self.state.current_playback_state.volume = base;
+                    }
+
+                    self.sleep_timer = None;
+                    return;
+                }
+
+                let remaining = deadline.saturating_duration_since(now).as_secs_f64();
+
+                if remaining <= SLEEP_TIMER_FADE_SECS {
+                    let base = *self
+                        .sleep_timer_original_volume
+                        .get_or_insert(self.state.current_playback_state.volume);
+
+                    let factor = (remaining / SLEEP_TIMER_FADE_SECS).clamp(0.0, 1.0);
+                    let volume = (base as f64 * factor).round() as i64;
+
+                    self.mpv_handle.set_volume(volume).await;
+                    self.state.current_playback_state.volume = volume;
+                }
+            }
+
+            SleepTimer::EndOfTrack => {}
+        }
+    }
+
+    pub fn sleep_timer_is_fading(&self) -> bool {
+        match self.sleep_timer {
+            Some(SleepTimer::At(deadline)) => {
+                deadline.saturating_duration_since(Instant::now()).as_secs_f64()
+                    <= SLEEP_TIMER_FADE_SECS
+            }
+            _ => false,
+        }
     }
 }

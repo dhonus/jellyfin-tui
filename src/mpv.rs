@@ -200,7 +200,6 @@ fn handle_command(mpv: &Mpv, cmd: MpvCommand, pending_resume: &mut Option<Pendin
                 expected_url: url,
                 target,
                 started_at: Instant::now(),
-                last_attempt: Instant::now(),
                 user_requested_play: false,
             });
             let _ = reply.send(true);
@@ -233,24 +232,20 @@ fn handle_command(mpv: &Mpv, cmd: MpvCommand, pending_resume: &mut Option<Pendin
             let _ = reply.send(res.is_ok());
         }
         MpvCommand::SetRepeat { repeat, reply } => {
-            let mut ok = true;
-            match repeat {
-                Repeat::None => {
-                    ok = ok && mpv.set_property("loop-file", "no").is_ok();
-                    ok = ok && mpv.set_property("loop-playlist", "no").is_ok();
+            let ok = match repeat {
+                Repeat::None | Repeat::Radio => {
+                    mpv.set_property("loop-file", "no").is_ok()
+                        && mpv.set_property("loop-playlist", "no").is_ok()
                 }
                 Repeat::All => {
-                    ok = ok && mpv.set_property("loop-playlist", "inf").is_ok();
+                    mpv.set_property("loop-file", "no").is_ok()
+                        && mpv.set_property("loop-playlist", "inf").is_ok()
                 }
                 Repeat::One => {
-                    ok = ok && mpv.set_property("loop-playlist", "no").is_ok();
-                    ok = ok && mpv.set_property("loop-file", "inf").is_ok()
+                    mpv.set_property("loop-playlist", "no").is_ok()
+                        && mpv.set_property("loop-file", "inf").is_ok()
                 }
-                Repeat::Radio => {
-                    ok = ok && mpv.set_property("loop-file", "no").is_ok();
-                    ok = ok && mpv.set_property("loop-playlist", "no").is_ok();
-                }
-            }
+            };
             let _ = reply.send(ok);
         }
         MpvCommand::LoadFiles { urls, flag, index, reply } => {
@@ -484,17 +479,12 @@ impl MpvHandle {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
-// #[serde(rename_all = "kebab-case")]
+#[derive(Debug, Clone, Copy)]
 pub enum LoadFileFlag {
-    #[default]
     Replace,
     Append,
-    AppendPlay,
     InsertNext,
-    InsertNextPlay,
     InsertAt,
-    InsertAtPlay,
 }
 
 impl LoadFileFlag {
@@ -502,11 +492,8 @@ impl LoadFileFlag {
         match self {
             LoadFileFlag::Replace => "replace",
             LoadFileFlag::Append => "append",
-            LoadFileFlag::AppendPlay => "append-play",
             LoadFileFlag::InsertNext => "insert-next",
-            LoadFileFlag::InsertNextPlay => "insert-next-play",
             LoadFileFlag::InsertAt => "insert-at",
-            LoadFileFlag::InsertAtPlay => "insert-at-play",
         }
     }
 }
@@ -523,7 +510,6 @@ struct PendingResume {
     expected_url: String,
     target: f64,
     started_at: Instant,
-    last_attempt: Instant,
     user_requested_play: bool,
 }
 
@@ -551,7 +537,6 @@ impl PendingResume {
             let _ = mpv
                 .command("seek", &[&self.target.to_string(), "absolute"])
                 .log_dbg("mpv resume seek");
-            self.last_attempt = Instant::now();
         }
 
         ResumeResult::Pending

@@ -1,10 +1,11 @@
 use crate::client::Playlist;
-use crate::helpers::{search_ranked_refs, Searchable, State, Symbols};
+use crate::helpers::{State, Symbols};
 use crate::keyboard::ActiveSection;
 use crate::popup::{
     filter_options, is_track_root, open_queue_track_popup, section_row, selectable_row,
-    PopupAction, PopupCommand, PopupMenu, PopupState, HEADING, MULTI, NONE,
+    PopupAction, PopupCommand, PopupMenu, PopupState, CURRENT, HEADING, MULTI, NONE,
 };
+use crate::text::{search_ranked_refs, Searchable};
 use crate::themes::theme::Theme;
 use crate::tui::Song;
 
@@ -99,6 +100,9 @@ fn every_root_menu_offers_a_multi_action() {
                 track: Default::default(),
                 transcoding: false,
                 now_playing_name: None,
+                album_covers: false,
+                album_cover_rows: 4,
+                album_dividers: false,
             },
         ),
         (
@@ -171,6 +175,9 @@ fn a_live_selection_filters_a_root_to_its_multi_actions() {
         track: Default::default(),
         transcoding: false,
         now_playing_name: None,
+        album_covers: false,
+        album_cover_rows: 4,
+        album_dividers: false,
     };
 
     let shown = filter_options(root.options(&symbols), &root, false, true);
@@ -186,7 +193,8 @@ fn custom_theme(name: &str) -> Theme {
 }
 
 fn rows_with(custom: Vec<Theme>) -> Vec<PopupAction> {
-    PopupMenu::GlobalPickTheme { custom }.options(&Symbols::default())
+    PopupMenu::GlobalPickTheme { custom, current: "Gruvbox Light".into() }
+        .options(&Symbols::default())
 }
 
 fn rows() -> Vec<PopupAction> {
@@ -220,9 +228,14 @@ fn every_builtin_theme_is_listed_once() {
 fn custom_themes_close_the_list_under_their_own_heading() {
     let rows = rows();
     let custom = rows.iter().position(|r| r.label == "Custom").unwrap();
-    let names: Vec<_> = rows[custom + 1..].iter().map(|r| r.label.trim()).collect();
+    let names: Vec<_> = rows[custom + 1..]
+        .iter()
+        .map(|r| match &r.action {
+            PopupCommand::SetTheme { theme } => theme.name.as_str(),
+            _ => "",
+        })
+        .collect();
     assert_eq!(names, ["Mine", "Also Mine"]);
-    assert!(rows[custom + 1..].iter().all(|r| matches!(r.action, PopupCommand::SetTheme { .. })));
 }
 
 #[test]
@@ -243,15 +256,19 @@ fn cursor_skips_headings_and_stops_at_the_ends() {
     assert_eq!(selectable_row(&rows, last + 1, true), None);
 
     let light = rows.iter().position(|r| r.label == "Light").unwrap();
-    assert_eq!(selectable_row(&rows, light - 1, true), Some(light + 1));
-    assert_eq!(selectable_row(&rows, light, false), Some(light - 2));
+    assert_eq!(selectable_row(&rows, light, true), Some(light + 1));
+    assert_eq!(selectable_row(&rows, light, false), Some(light - 1));
 }
 
 #[test]
-fn only_the_named_theme_counts_as_applied() {
-    let applied: Vec<_> = rows().into_iter().filter(|r| r.applies_theme("Gruvbox Light")).collect();
-    assert_eq!(applied.len(), 1);
-    assert_eq!(applied[0].label.trim(), "Gruvbox Light");
+fn only_the_current_theme_is_dotted() {
+    let symbols = Symbols::default();
+    let rows = rows();
+    let dotted: Vec<_> = rows.iter().filter(|r| r.label.contains(&symbols.radio_on)).collect();
+    assert_eq!(dotted.len(), 1);
+    assert!(dotted[0].has(CURRENT));
+    assert_eq!(dotted[0].label.trim(), format!("{} Gruvbox Light", symbols.radio_on));
+    assert_eq!(rows.iter().filter(|r| r.has(CURRENT)).count(), 1);
 }
 
 #[test]
@@ -304,4 +321,81 @@ fn search_finds_themes_but_not_headings() {
     let found = search_ranked_refs(&rows, "dark", true);
     assert!(!found.is_empty());
     assert!(found.iter().all(|r| !r.has(HEADING)));
+}
+
+fn discography_popup(header: bool) -> PopupMenu {
+    let mut track = crate::client::DiscographySong::default();
+    if header {
+        track.id = format!("{}album", crate::discography::ALBUM_HEADER_PREFIX);
+    }
+    PopupMenu::TrackRoot {
+        track,
+        transcoding: false,
+        now_playing_name: None,
+        album_covers: false,
+        album_cover_rows: 4,
+        album_dividers: false,
+    }
+}
+
+fn headings(rows: &[PopupAction]) -> Vec<&str> {
+    rows.iter().filter(|r| r.has(HEADING)).map(|r| r.label.as_str()).collect()
+}
+
+#[test]
+fn the_discography_popup_groups_now_playing_row_album_and_settings() {
+    let menu = discography_popup(false);
+    let rows = filter_options(menu.options(&Symbols::default()), &menu, false, false);
+    assert_eq!(headings(&rows), ["Now playing", "Track", "Album", "Settings"]);
+}
+
+#[test]
+fn on_an_album_header_only_album_actions_are_offered() {
+    let menu = discography_popup(true);
+    let rows = filter_options(menu.options(&Symbols::default()), &menu, false, false);
+    assert_eq!(headings(&rows), ["Now playing", "Album", "Settings"]);
+    assert!(!rows
+        .iter()
+        .any(|r| matches!(r.action, PopupCommand::Dislike | PopupCommand::CopyUrl)));
+}
+
+#[test]
+fn a_group_filtered_empty_loses_its_heading() {
+    // offline, the album group's entries all need a server
+    let menu = discography_popup(false);
+    let rows = filter_options(menu.options(&Symbols::default()), &menu, true, false);
+    assert_eq!(headings(&rows), ["Now playing", "Track", "Settings"]);
+}
+
+#[test]
+fn the_album_toggles_show_their_state_as_a_dot() {
+    let symbols = Symbols::default();
+    for (on, dot) in [(true, &symbols.radio_on), (false, &symbols.radio_off)] {
+        let PopupMenu::TrackRoot { track, transcoding, now_playing_name, .. } =
+            discography_popup(false)
+        else {
+            unreachable!()
+        };
+        let menu = PopupMenu::TrackRoot {
+            track,
+            transcoding,
+            now_playing_name,
+            album_covers: on,
+            album_cover_rows: 4,
+            album_dividers: !on,
+        };
+        let rows = menu.options(&symbols);
+        let label = |is: fn(&PopupCommand) -> bool| {
+            rows.iter().find(|r| is(&r.action)).unwrap().label.trim().to_string()
+        };
+        let other = if on { &symbols.radio_off } else { &symbols.radio_on };
+        assert_eq!(
+            label(|c| matches!(c, PopupCommand::ToggleAlbumCovers)),
+            format!("{dot} Album covers{}", if on { ", 4 rows (+/-)" } else { "" })
+        );
+        assert_eq!(
+            label(|c| matches!(c, PopupCommand::ToggleAlbumDividers)),
+            format!("{other} Album dividers")
+        );
+    }
 }

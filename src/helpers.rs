@@ -1,26 +1,20 @@
 use crate::client::{DiscographySong, ProgressReportInternal};
-use crate::themes::theme::Theme;
 use crate::tui::RadioMode;
 use crate::{
     client::{Album, Artist, Playlist},
-    helpers,
     keyboard::{ActiveSection, ActiveTab, SearchSection},
     popup::PopupMenu,
     tui::{Filter, MpvPlaybackState, Repeat, Song, Sort},
 };
 use chrono::DateTime;
-use crokey::{KeyCombination, KeyCombinationFormat};
-use crossterm::event::{KeyCode, KeyEvent, KeyEventKind};
 use dirs::data_dir;
-use ratatui::layout::{Constraint, Direction, Layout, Margin, Rect};
-use ratatui::style::Style;
-use ratatui::widgets::{ListState, Scrollbar, ScrollbarOrientation, ScrollbarState, TableState};
-use ratatui::Frame;
+use ratatui::widgets::{ListState, ScrollbarState, TableState};
 use std::collections::HashMap;
 use std::fs::OpenOptions;
 use std::io::{BufWriter, Write};
 use tokio::process::Command;
-use unicode_normalization::char::decompose_canonical;
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_truncate::UnicodeTruncateStr;
 
 /// A cancellable background fetch. `generation` tags each request so stale results
 /// can be dropped; `task` lets us abort the one in flight.
@@ -96,145 +90,6 @@ impl<T, E: std::fmt::Display> LogErr<T, E> for Result<T, E> {
     }
 }
 
-fn normalize_char(c: char) -> char {
-    let mut base = c;
-    decompose_canonical(c, |dc| {
-        if !matches!(dc as u32, 0x0300..=0x036F | 0x1AB0..=0x1AFF | 0x1DC0..=0x1DFF) {
-            base = dc;
-        }
-    });
-    base
-}
-
-/// Lowercase + strip common Latin diacritics. Used for accent-insensitive search.
-pub fn normalize_for_search(s: &str) -> String {
-    s.chars().flat_map(|c| c.to_lowercase()).map(normalize_char).collect()
-}
-
-fn tightest_match(needle: &[char], haystack: &[(char, (usize, usize))]) -> Option<Vec<usize>> {
-    let mut best: Option<Vec<usize>> = None;
-    let mut from = 0;
-    while let Some(end) = needle.iter().try_fold(from, |at, wanted| {
-        Some(at + haystack.get(at..)?.iter().position(|(c, _)| c == wanted)? + 1)
-    }) {
-        let mut picked = Vec::with_capacity(needle.len());
-        let mut at = end;
-        for wanted in needle.iter().rev() {
-            at = haystack[..at].iter().rposition(|(c, _)| c == wanted)?;
-            picked.push(at);
-        }
-        picked.reverse();
-
-        let spread = |positions: &[usize]| positions[positions.len() - 1] - positions[0];
-        if best.as_ref().is_none_or(|current| spread(&picked) < spread(current)) {
-            best = Some(picked);
-        }
-        from = at + 1;
-    }
-    best
-}
-
-/// Finds `needle` in `haystack` as a subsequence and returns the matched byte index ranges.
-pub fn find_all_subsequences(needle: &str, haystack: &str) -> Vec<(usize, usize)> {
-    let mut needle_chars = needle.chars().flat_map(char::to_lowercase).map(normalize_char);
-    let mut current_needle_char = needle_chars.next();
-    if current_needle_char.is_none() {
-        return Vec::new();
-    }
-    for c in haystack.chars().flat_map(char::to_lowercase).map(normalize_char) {
-        if current_needle_char == Some(c) {
-            current_needle_char = needle_chars.next();
-        }
-    }
-    if current_needle_char.is_some() {
-        return Vec::new();
-    }
-
-    let needle: Vec<char> =
-        needle.chars().flat_map(char::to_lowercase).map(normalize_char).collect();
-    let haystack: Vec<(char, (usize, usize))> = haystack
-        .char_indices()
-        .flat_map(|(start, c)| {
-            let range = (start, start + c.len_utf8());
-            c.to_lowercase().map(move |lower| (normalize_char(lower), range))
-        })
-        .collect();
-
-    let literal = haystack
-        .windows(needle.len())
-        .find(|window| window.iter().zip(&needle).all(|((c, _), n)| c == n));
-    let mut matched: Vec<(usize, usize)> = match literal {
-        Some(window) => window.iter().map(|(_, range)| *range).collect(),
-        None => {
-            let Some(picked) = tightest_match(&needle, &haystack) else {
-                return Vec::new();
-            };
-            picked.into_iter().map(|i| haystack[i].1).collect()
-        }
-    };
-    matched.dedup();
-    matched
-}
-
-/// Trait abstracting over anything that can be searched by name. This includes Artists, Albums, Tracks, Playlists, etc.
-pub trait Searchable {
-    fn id(&self) -> &str;
-    fn name(&self) -> &str;
-}
-
-/// Search results as a vector of IDs. Used in all searchable areas
-///
-pub fn search_ranked_indices<T: Searchable>(
-    items: &[T],
-    search_term: &str,
-    empty_returns_all: bool,
-) -> Vec<usize> {
-    if empty_returns_all && search_term.is_empty() {
-        return (0..items.len()).collect();
-    }
-
-    let term = normalize_for_search(search_term);
-
-    let mut scored: Vec<(usize, usize)> = items
-        .iter()
-        .enumerate()
-        .filter_map(|(i, item)| {
-            let matches = helpers::find_all_subsequences(&term, item.name());
-            if matches.is_empty() {
-                None
-            } else {
-                let score = matches.last().unwrap().1 - matches.first().unwrap().0;
-                Some((i, score))
-            }
-        })
-        .collect();
-
-    scored.sort_by_key(|&(_, score)| score);
-    scored.into_iter().map(|(i, _)| i).collect()
-}
-
-pub fn search_ranked_refs<'a, T: Searchable>(
-    items: &'a [T],
-    search_term: &str,
-    empty_returns_all: bool,
-) -> Vec<&'a T> {
-    search_ranked_indices(items, search_term, empty_returns_all)
-        .into_iter()
-        .map(|i| &items[i])
-        .collect()
-}
-
-/// Used to identify which list is currently active for keyboard input and other context-sensitive actions.
-pub enum Selectable {
-    Artist,
-    Album,
-    AlbumTrack,
-    Track,
-    Playlist,
-    PlaylistTrack,
-    Popup,
-}
-
 /// Used because paths can contain spaces and other characters that need to be normalized.
 pub fn normalize_mpvsafe_url(raw: &str) -> Result<String, String> {
     if raw.starts_with("http://") || raw.starts_with("https://") {
@@ -257,11 +112,6 @@ pub async fn run_shell_command(cmd: &String) {
     }
 }
 
-/// Used to make random album order in the discography view reproducible.
-pub fn extract_album_order(tracks: &[DiscographySong]) -> Vec<String> {
-    tracks.iter().filter_map(|t| t.header_album_id().map(String::from)).collect()
-}
-
 /// Greedy word wrap measured in terminal columns rather than bytes, so accented,
 /// Cyrillic and CJK lyrics break where they actually reach the edge of the pane.
 pub fn wrap_to_width(text: &str, width: usize) -> Vec<String> {
@@ -271,11 +121,22 @@ pub fn wrap_to_width(text: &str, width: usize) -> Vec<String> {
     let mut lines: Vec<String> = Vec::new();
     let mut line = String::new();
     let mut line_width = 0;
-    for word in text.split_whitespace() {
-        let word_width = ratatui::text::Span::raw(word).width();
+    for mut word in text.split_whitespace() {
+        let mut word_width = ratatui::text::Span::raw(word).width();
         if line_width > 0 && line_width + 1 + word_width > width {
             lines.push(std::mem::take(&mut line));
             line_width = 0;
+        }
+        // break words wider than the pane, e.g. CJK lyrics with no spaces
+        while word_width > width {
+            let (head, head_width) = word.unicode_truncate(width);
+            if head.is_empty() {
+                break; // too narrow for even one grapheme
+            }
+            line.push_str(head);
+            lines.push(std::mem::take(&mut line));
+            word = &word[head.len()..];
+            word_width -= head_width;
         }
         if line_width > 0 {
             line.push(' ');
@@ -304,16 +165,17 @@ pub fn format_seconds(total_seconds: u64) -> String {
 }
 
 /// Same, for jellyfin's 100ns ticks.
-pub fn figure_width(n: u64) -> usize {
-    n.checked_ilog10().map_or(0, |d| d as usize + 1)
-}
-
 pub fn format_ticks(ticks: u64) -> String {
     format_seconds(ticks / 10_000_000)
 }
 
 pub fn format_release_date(s: &str) -> Option<String> {
     DateTime::parse_from_rfc3339(s).ok().map(|dt| dt.format(" (%-d %b %Y)").to_string())
+}
+
+/// Digits in `n`, 0 for 0.
+pub fn figure_width(n: u64) -> usize {
+    n.checked_ilog10().map_or(0, |d| d as usize + 1)
 }
 
 /// "a, b, c", or "a, b, c +2 more" past three names.
@@ -325,58 +187,14 @@ pub fn summarize_names(names: &[String]) -> String {
     format!("{} +{} more", names[..MAX].join(", "), names.len() - MAX)
 }
 
-pub fn centered_rect_percent(width_percent: u16, height_percent: u16, area: Rect) -> Rect {
-    let vertical = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Percentage((100 - height_percent) / 2),
-            Constraint::Percentage(height_percent),
-            Constraint::Percentage((100 - height_percent) / 2),
-        ])
-        .split(area);
-
-    let horizontal = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([
-            Constraint::Percentage((100 - width_percent) / 2),
-            Constraint::Percentage(width_percent),
-            Constraint::Percentage((100 - width_percent) / 2),
-        ])
-        .split(vertical[1]);
-
-    horizontal[1]
-}
-
-pub fn render_scrollbar(
-    frame: &mut Frame,
-    area: Rect,
-    state: &mut ratatui::widgets::ScrollbarState,
-    theme: &Theme, // pass only what you need
-) {
-    let scrollbar = Scrollbar::default()
-        .orientation(ScrollbarOrientation::VerticalRight)
-        .symbols(ratatui::symbols::scrollbar::VERTICAL)
-        .begin_style(Style::default().fg(theme.resolve(&theme.foreground)))
-        .end_style(Style::default().fg(theme.resolve(&theme.foreground)))
-        .track_style(Style::default().fg(theme.resolve(&theme.scrollbar_track)))
-        .thumb_style(Style::default().fg(theme.resolve(&theme.scrollbar_thumb)));
-
-    frame.render_stateful_widget(
-        scrollbar,
-        area.inner(Margin { vertical: 1, horizontal: 1 }),
-        state,
-    );
-}
-
 /// Select-mode key for a playlist track: position + media id (position changes on every sync;
 /// `PlaylistItemId` collides for duplicates).
 pub fn playlist_track_key(track: &DiscographySong) -> String {
     format!("pl:{}:{}", track.playlist_position, track.id)
 }
 
-/// Media ids of the playlist tracks marked in `select`, in playlist order.
-///
-/// Media ids of the marked playlist tracks (keys are positions; resolve through the list).
+/// Media ids of the playlist tracks marked in `select`, in playlist order (keys are positions;
+/// resolve through the list).
 pub fn selected_playlist_media_ids(
     tracks: &[DiscographySong],
     select: &crate::select::SelectMode,
@@ -439,22 +257,10 @@ pub fn iso8601_now() -> String {
     chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Micros, true)
 }
 
-pub fn _crokey_to_yaml(ev: KeyEvent) -> Option<String> {
-    if ev.kind != KeyEventKind::Press {
-        return None;
-    }
-    if matches!(ev.code, KeyCode::Modifier(_)) {
-        return None;
-    }
-    let kc = KeyCombination::new(ev.code, ev.modifiers);
-    let format = KeyCombinationFormat::default().with_lowercase_modifiers();
-    Some(format.to_string(kc))
-}
-
 /// This struct should contain all the values that should **PERSIST** when the app is closed and reopened.
 /// This is PER SERVER, so if you have multiple servers, each will have its own state.
 ///
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub struct State {
     // (URL, Title, Artist, Album)
     #[serde(default)]
@@ -565,70 +371,7 @@ pub struct State {
 
 impl State {
     pub fn new() -> State {
-        Self {
-            queue: vec![],
-            active_section: ActiveSection::default(),
-            last_section: ActiveSection::default(),
-            search_section: SearchSection::default(),
-            active_tab: ActiveTab::default(),
-            current_artist: Artist::default(),
-            current_album: Album::default(),
-            current_playlist: Playlist::default(),
-            selected_artist: TableState::default(),
-            selected_track: TableState::default(),
-            selected_album: TableState::default(),
-            selected_album_track: TableState::default(),
-            selected_playlist_track: TableState::default(),
-            selected_playlist: TableState::default(),
-            tracks_scroll_state: ScrollbarState::default(),
-            albums_scroll_state: ScrollbarState::default(),
-            album_tracks_scroll_state: ScrollbarState::default(),
-            artists_scroll_state: ScrollbarState::default(),
-            playlists_scroll_state: ScrollbarState::default(),
-            playlist_tracks_scroll_state: ScrollbarState::default(),
-            help_scroll_state: ScrollbarState::default(),
-            selected_queue_item: ListState::default(),
-            selected_queue_item_manual_override: false,
-            selected_lyric: ListState::default(),
-            selected_lyric_manual_override: false,
-            current_lyric: 0,
-
-            selected_search_artist: ListState::default(),
-            selected_search_album: ListState::default(),
-            selected_search_track: ListState::default(),
-
-            artists_search_term: String::from(""),
-            albums_search_term: String::from(""),
-            album_tracks_search_term: String::from(""),
-            tracks_search_term: String::from(""),
-            playlist_tracks_search_term: String::from(""),
-            playlists_search_term: String::from(""),
-
-            search_artist_scroll_state: ScrollbarState::default(),
-            search_album_scroll_state: ScrollbarState::default(),
-            search_track_scroll_state: ScrollbarState::default(),
-
-            shuffle: false,
-
-            current_playback_state: MpvPlaybackState {
-                position: 0.0,
-                duration: 0.0,
-                current_index: 0,
-                volume: 100,
-                audio_bitrate: 0,
-                audio_samplerate: 0,
-                file_format: String::from(""),
-                hr_channels: String::from(""),
-                buffering: false,
-                seek_active: false,
-                idle_active: false,
-                cached_to: 0.0,
-            },
-            last_reported: None,
-            selected_track_id: String::new(),
-            album_view: crate::album_groups::AlbumView::default(),
-            album_facet: None,
-        }
+        Self::default()
     }
 
     /// Save the current state to a file. We keep separate files for offline and online states.
@@ -707,7 +450,7 @@ pub struct Symbols {
     /// Multi-select markers in popups (select libraries, shuffle filters).
     pub checked: String,
     pub unchecked: String,
-    /// Single-choice markers in popups (album collapsing, cover art source).
+    /// Single-choice and on/off markers in popups (album collapsing, album covers).
     pub radio_on: String,
     pub radio_off: String,
 }
@@ -744,7 +487,7 @@ impl Symbols {
     pub fn spinner_stages(&self) -> Vec<String> {
         let spinner =
             if self.spinner.is_empty() { Self::default().spinner } else { self.spinner.clone() };
-        spinner.chars().map(|c| c.to_string()).collect()
+        spinner.graphemes(true).map(String::from).collect()
     }
 }
 
@@ -821,6 +564,16 @@ pub struct Preferences {
     #[serde(default = "Preferences::default_crop_cover")]
     pub crop_cover: bool,
 
+    /// Album covers beside the discography.
+    #[serde(default)]
+    pub album_covers: bool,
+    #[serde(default = "Preferences::default_album_cover_rows")]
+    pub album_cover_rows: u16,
+
+    /// A rule from each album header's title out to its duration.
+    #[serde(default = "Preferences::default_album_dividers")]
+    pub album_dividers: bool,
+
     #[serde(default)]
     pub transcoding: bool,
 
@@ -845,7 +598,8 @@ pub struct Preferences {
     #[serde(default = "Preferences::default_theme")]
     pub theme: String,
 
-    // (List, Tracks, Lyrics+Queue) width percentages for the horizontal layout. Must add up to 100.
+    // (List, Tracks, Lyrics+Queue) width percentages for the horizontal layout, as they come out
+    // in a REFERENCE_WIDTH wide terminal - see horizontal_pane_widths. Must add up to 100.
     #[serde(
         default = "Preferences::default_horizontal_pane_ratios",
         alias = "constraint_width_percentages_music"
@@ -884,6 +638,14 @@ pub struct Preferences {
 }
 
 const MIN_WIDTH: u16 = 10;
+/// Terminal width at which the horizontal pane ratios are literal percentages.
+const REFERENCE_WIDTH: f32 = 200.0;
+/// How fast the ratios flatten as the terminal narrows: the exponent they are raised to drops by
+/// this much every time the width shrinks by a factor of e. Has to stay under 1 / ln(80 / 10),
+/// the widest spread MIN_WIDTH allows, or the smallest pane would shrink as the terminal grows.
+const WIDTH_CURVE: f32 = 0.45;
+const MIN_EXPONENT: f32 = 0.5;
+const MAX_EXPONENT: f32 = 1.25;
 impl Preferences {
     /// Files written before this was one setting only carry `large_art`.
     pub fn player_layout(&self) -> PlayerLayout {
@@ -904,7 +666,10 @@ impl Preferences {
             repeat: Repeat::All,
             large_art: false,
             player_layout: None,
-            crop_cover: true,
+            crop_cover: Self::default_crop_cover(),
+            album_covers: false,
+            album_cover_rows: Self::default_album_cover_rows(),
+            album_dividers: Self::default_album_dividers(),
             track_based_art: false,
 
             transcoding: false,
@@ -915,29 +680,23 @@ impl Preferences {
             album_sort: Sort::default(),
             playlist_filter: Filter::default(),
             playlist_sort: Sort::default(),
-            tracks_sort: Sort::Descending,
+            tracks_sort: Self::default_discography_track_sort(),
 
-            preferred_global_shuffle: Some(PopupMenu::GlobalShuffle(crate::popup::ShuffleConfig {
-                tracks_n: 100,
-                only_played: true,
-                only_unplayed: false,
-                only_favorite: false,
-                only_downloaded: false,
-                year_from: None,
-                year_to: None,
-            })),
+            preferred_global_shuffle: Some(PopupMenu::GlobalShuffle(
+                crate::popup::ShuffleConfig::default(),
+            )),
 
-            theme: String::from("Dark"),
+            theme: Self::default_theme(),
 
             horizontal_pane_ratios: Self::default_horizontal_pane_ratios(),
             vertical_pane_ratios: Self::default_vertical_pane_ratios(),
 
-            instant_playlist_size: 100,
+            instant_playlist_size: Self::default_instant_playlist_size(),
             radio_mode: RadioMode::default(),
 
             server_id,
 
-            preferred_sleep_timer_minutes: 30,
+            preferred_sleep_timer_minutes: Self::default_sleep_timer_minutes(),
 
             album_collapse_mode: AlbumCollapseMode::default(),
             album_collapse_cutoff: Self::default_album_collapse_cutoff(),
@@ -949,7 +708,7 @@ impl Preferences {
     }
 
     pub fn default_horizontal_pane_ratios() -> (u16, u16, u16) {
-        (22, 56, 22)
+        (20, 60, 20)
     }
 
     pub fn default_vertical_pane_ratios() -> (u16, u16, u16) {
@@ -958,6 +717,16 @@ impl Preferences {
 
     fn default_crop_cover() -> bool {
         true
+    }
+
+    fn default_album_dividers() -> bool {
+        true
+    }
+
+    pub const ALBUM_COVER_ROWS: std::ops::RangeInclusive<u16> = 3..=5;
+
+    fn default_album_cover_rows() -> u16 {
+        4
     }
 
     fn default_theme() -> String {
@@ -980,11 +749,41 @@ impl Preferences {
         5
     }
 
+    /// Column widths of the (List, Tracks, Lyrics+Queue) panes in a `width` wide terminal.
+    ///
+    /// The stored ratios are literal percentages only at `REFERENCE_WIDTH`. A plain percentage
+    /// that reads well full screen is a sliver in a small window, so each ratio is raised to an
+    /// exponent that follows the log of the width: below the reference the split flattens toward
+    /// even thirds, above it the larger panes take more of the extra room. The order of the panes
+    /// never changes, and a small pane ends up about as many columns wide in any window.
+    pub(crate) fn horizontal_pane_widths(&self, width: u16) -> [u16; 3] {
+        let (a, b, c) = self.horizontal_pane_ratios;
+        let exponent = (1.0 + WIDTH_CURVE * (f32::from(width.max(1)) / REFERENCE_WIDTH).ln())
+            .clamp(MIN_EXPONENT, MAX_EXPONENT);
+        let weights = [a, b, c].map(|ratio| f32::from(ratio.max(1)).powf(exponent));
+        let total: f32 = weights.iter().sum();
+
+        let exact = weights.map(|weight| weight / total * f32::from(width));
+        let mut widths = exact.map(|cells| cells as u16);
+        // hand the columns lost to rounding down to the panes that lost the most
+        let mut by_remainder = [0, 1, 2];
+        by_remainder.sort_by(|&i, &j| exact[j].fract().total_cmp(&exact[i].fract()));
+        let leftover = width.saturating_sub(widths.iter().sum());
+        for &i in by_remainder.iter().take(leftover as usize) {
+            widths[i] += 1;
+        }
+        widths
+    }
+
+    /// Grows or shrinks the active pane at the cost of its neighbour. `width` is the terminal
+    /// width: side by side, one ratio point can be less than a column, so this keeps stepping
+    /// until the panes actually move.
     pub(crate) fn widen_current_pane(
         &mut self,
         active_section: &ActiveSection,
         up: bool,
         is_vertical: bool,
+        width: u16,
     ) {
         // In vertical mode the lyrics slot is fixed-height, so resizing from
         // the Lyrics pane would silently shift unrelated panes — skip it.
@@ -992,45 +791,41 @@ impl Preferences {
             return;
         }
 
-        let ratios = if is_vertical {
-            &mut self.vertical_pane_ratios
-        } else {
-            &mut self.horizontal_pane_ratios
-        };
-        let (a, b, c) = (&mut ratios.0, &mut ratios.1, &mut ratios.2);
-
-        match active_section {
-            ActiveSection::List => {
-                if up && *b > MIN_WIDTH {
-                    *a += 1;
-                    *b -= 1;
-                } else if !up && *a > MIN_WIDTH {
-                    *a -= 1;
-                    *b += 1;
-                }
-            }
-            ActiveSection::Tracks => {
-                if up && *c > MIN_WIDTH {
-                    *b += 1;
-                    *c -= 1;
-                } else if !up && *b > MIN_WIDTH {
-                    *b -= 1;
-                    *c += 1;
-                }
-            }
-            ActiveSection::Lyrics | ActiveSection::Queue => {
-                if up && *a > MIN_WIDTH {
-                    *c += 1;
-                    *a -= 1;
-                } else if !up && *c > MIN_WIDTH {
-                    *c -= 1;
-                    *a += 1;
-                }
-            }
-            _ => {}
+        if is_vertical {
+            Self::step_ratios(&mut self.vertical_pane_ratios, active_section, up);
+            return;
         }
 
+        let pane = match active_section {
+            ActiveSection::List => 0,
+            ActiveSection::Tracks => 1,
+            _ => 2,
+        };
+        let before = self.horizontal_pane_widths(width)[pane];
+        while Self::step_ratios(&mut self.horizontal_pane_ratios, active_section, up)
+            && self.horizontal_pane_widths(width)[pane] == before
+        {}
+    }
+
+    /// Moves one ratio point between the active pane and its neighbour. False once the pane
+    /// giving up room is at its minimum.
+    fn step_ratios(ratios: &mut (u16, u16, u16), active_section: &ActiveSection, up: bool) -> bool {
+        let (a, b, c) = (&mut ratios.0, &mut ratios.1, &mut ratios.2);
+        let (active, neighbour) = match active_section {
+            ActiveSection::List => (a, b),
+            ActiveSection::Tracks => (b, c),
+            ActiveSection::Lyrics | ActiveSection::Queue => (c, a),
+            _ => return false,
+        };
+        let (grows, shrinks) = if up { (active, neighbour) } else { (neighbour, active) };
+        if *shrinks <= MIN_WIDTH {
+            return false;
+        }
+        *grows += 1;
+        *shrinks -= 1;
+
         Self::normalize(ratios);
+        true
     }
 
     fn normalize(p: &mut (u16, u16, u16)) {

@@ -29,7 +29,7 @@ If there is a feature you'd like to see, please open an issue :)
 
 ## Screenshots
 
-![image](.github/screen.gif)
+![image](.github/screen.jpeg)
 
 ## Installation
 
@@ -213,7 +213,8 @@ symbols:
   # the player's progress rail
   progress_filled: "─"
   progress_unfilled: "─"
-  # popup markers: checked/unchecked for multi-select, radio_on/radio_off for single choice
+  # popup markers: checked/unchecked for multi-select, radio_on/radio_off for single choices
+  # and on/off settings
   checked: "☑"
   unchecked: "☐"
   radio_on: "●"
@@ -221,6 +222,8 @@ symbols:
   editing: "E:"
 
 rounded_corners: true
+# Round the corners of cover art. Follows rounded_corners unless set.
+rounded_art: true
 
 # jellyfin arbitrarily limits the bitrate of transcoded audio to 256kbps, so aac@256 is the best you can do
 transcoding:
@@ -519,20 +522,20 @@ There are only so many keys to bind, so some actions are hidden behind a popup. 
 it. To open the Global Popup, press `Shift+p`. The popup is context-sensitive and will show different options depending
 on where you are in the program.
 
-The **Global Popup** includes:
+The **Global Popup** is grouped into Playback, Appearance, Library and Downloads:
 
 | Option                                            | Description                                                                                                                                                                                                   |
 |---------------------------------------------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| Synchronize with Jellyfin (runs every hour)       | Manually trigger a library synchronization with the Jellyfin server. This updates the local cache with any changes made on the server, such as new tracks, metadata updates, etc.                             |
-| Run a Jellyfin task                               | Trigger any of the available Jellyfin background tasks, such as `Library: Download missing lyrics` or `Media Analysis`. Very useful for performing maintenance tasks without logging into the web interface.  |
-| Sleep Timer                                       | Fade out and pause after a set amount of time or pause when the current track ends. Great for listening before bed.                                                                                           |
+| Sleep timer                                       | Fade out and pause after a set amount of time or pause when the current track ends. Great for listening before bed.                                                                                           |
+| Theme                                             | Opens the theme picker                                                                                                                                                                                        |
 | Player layout ({`large/medium/compact`})          | Player area size. Large cover art can be cropped to fill the pane (on by default).                                                                                                                            |
 | Cover art source ({`track/album`})                | Determines whether to use the track's own artwork or the album's artwork when both are available. Also respected when downloading tracks for offline use.                                                     |
-| Theme                                             | Opens the theme picker                                                                                                                                                                                        |
+| Reset section widths                              | Resets the widths of all sections to their default values.                                                                                                                                                    |
 | Select music libraries                            | If you have multiple music libraries, you can choose which one(s) to include in your library view.                                                                                                            |
+| Synchronize with Jellyfin (runs every hour)       | Manually trigger a library synchronization with the Jellyfin server. This updates the local cache with any changes made on the server, such as new tracks, metadata updates, etc.                             |
+| Run a Jellyfin task                               | Trigger any of the available Jellyfin background tasks, such as `Library: Download missing lyrics` or `Media Analysis`. Very useful for performing maintenance tasks without logging into the web interface.  |
 | Repair offline downloads (could take a minute)    | Checks the integrity of downloaded tracks and repairs any issues by re-downloading them from the server. Useful if you encounter problems with offline playback or if your library has changed significantly. |
 | Stop downloading and abort queued                 | Immediately stops all ongoing downloads and clears the download queue. Useful if you need to quickly free up bandwidth or system resources, or if you accidentally initiated a large number of downloads.     |
-| Reset section widths                              | Resets the widths of all sections to their default values.                                                                                                                                                    |
 
 Regular popups include options relevant to the current context — album sort order, Instant Mix, track disliking, copying
 a track or Last.fm URL, and more. For example, in the discography view:
@@ -567,6 +570,8 @@ Press `2` again on the Albums tab to cycle Albums › Genres › Years. Sort ord
 collapsed, or auto (collapses artists with more than 5 albums).
 
 ![album-collapsing](.github/album_collapsing.png)
+
+The same popup toggles album covers beside the discography (needs `art`) and the divider after each album title.
 
 ## Zen Mode
 
@@ -668,7 +673,7 @@ Not all terminals have the features needed to cover every aspect of jellyfin-tui
 sixel (or equivalent) support or have certain key event limitations. The following are tested and work well:
 
 - kitty (recommended)
-- iTerm2 (recommended)
+- iTerm2 (recommended; scrolling with album covers is slower, as every moved image is resent)
 - ghostty
 - contour
 - wezterm

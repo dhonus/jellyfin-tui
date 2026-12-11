@@ -14,10 +14,11 @@ Main Library tab
 use crate::database::extension::DownloadStatus;
 use crate::select::SelectPane;
 use crate::tui::App;
-use crate::{helpers, keyboard::*};
+use crate::{helpers, keyboard::*, ui};
 
 use crate::config::LyricsVisibility;
-use crate::helpers::{find_all_subsequences, format_release_date, PlayerLayout};
+use crate::helpers::{format_release_date, PlayerLayout};
+use crate::text::{find_all_subsequences, search_ranked_refs};
 use ratatui::{
     prelude::*,
     widgets::*,
@@ -26,28 +27,58 @@ use ratatui::{
 };
 use ratatui_image::{Resize, StatefulImage};
 
+/// Cells left of the covers.
+const ALBUM_COVER_MARGIN: u16 = 2;
+/// Narrower panes get no covers.
+const ALBUM_COVER_MIN_PANE: u16 = 60;
+
+/// The columns a tab is drawn in, outermost first.
+pub(crate) type PaneChunks = std::rc::Rc<[Rect]>;
+
 impl App {
     pub fn render_home(&mut self, app_container: Rect, frame: &mut Frame) {
-        if self.layout_mode.is_vertical(app_container.width, self.vertical_threshold) {
-            self.render_home_vertical(app_container, frame);
-            return;
+        let is_vertical =
+            self.layout_mode.is_vertical(app_container.width, self.vertical_threshold);
+        let large_art = self.preferences.player_layout().large_cover() && !is_vertical;
+        let (left, center, right) = if is_vertical {
+            self.build_vertical_chunks(app_container)
+        } else {
+            self.build_horizontal_chunks(app_container, frame)
+        };
+
+        match self.state.active_tab {
+            ActiveTab::Library => {
+                self.render_library_artists(frame, left);
+            }
+            ActiveTab::Albums => {
+                self.render_library_albums(frame, left);
+            }
+            _ => {}
         }
+        self.render_library_center(frame, &center);
+        self.render_player(frame, &center, large_art);
+        self.render_library_right(frame, right);
+        self.create_popup(frame);
+    }
 
-        let outer_layout = Layout::default()
-            .direction(Direction::Horizontal)
-            .constraints(vec![
-                Constraint::Percentage(self.preferences.horizontal_pane_ratios.0),
-                Constraint::Percentage(self.preferences.horizontal_pane_ratios.1),
-                Constraint::Percentage(self.preferences.horizontal_pane_ratios.2),
-            ])
-            .split(app_container);
+    /// The wide layout shared by Library/Albums/Playlists: (list over artwork, tracks over the
+    /// player, lyrics over the queue and download bar). Renders the artwork pane as it goes,
+    /// since its size decides how much room the list gets.
+    pub(crate) fn build_horizontal_chunks(
+        &mut self,
+        app_container: Rect,
+        frame: &mut Frame,
+    ) -> (PaneChunks, PaneChunks, PaneChunks) {
+        let widths = self.preferences.horizontal_pane_widths(app_container.width);
+        let outer_layout = Layout::horizontal(widths.map(Constraint::Length)).split(app_container);
 
-        // create a wrapper, to get the width. After that create the inner 'left' and split it
+        let left = self.render_artwork_pane(frame, outer_layout[0]);
+
         let center = Layout::default()
             .direction(Direction::Vertical)
             .constraints(vec![
                 Constraint::Percentage(100),
-                Constraint::Length(self.player_height()),
+                Constraint::Length(self.player_height(self.preferences.player_layout())),
             ])
             .split(outer_layout[1]);
 
@@ -81,45 +112,19 @@ impl App {
             .constraints(lyrics_slot_constraints)
             .split(outer_layout[2]);
 
-        self.render_library_left(frame, outer_layout);
-        self.render_library_center(frame, &center);
-        self.render_player(frame, &center, self.preferences.player_layout().large_cover());
-        self.render_library_right(frame, right);
-        self.create_popup(frame);
+        (left, center, right)
     }
 
-    /// Stacked layout used when the vertical layout mode is active. The (List, Tracks, Queue) vertical
-    /// pane ratios drive the heights of the three main sections. Lyrics, when
-    /// visible, take up to 3 lines plus borders between Tracks and Queue. Player and download strips are pinned at the
-    /// bottom.
-    fn render_home_vertical(&mut self, app_container: Rect, frame: &mut Frame) {
-        let outer = self.build_vertical_chunks(app_container);
-        let left: std::rc::Rc<[Rect]> = std::rc::Rc::from(vec![outer[0]]);
-        let center: std::rc::Rc<[Rect]> = std::rc::Rc::from(vec![outer[1], outer[5]]);
-        let right: std::rc::Rc<[Rect]> = std::rc::Rc::from(vec![outer[2], outer[3], outer[4]]);
-
-        match self.state.active_tab {
-            ActiveTab::Library => {
-                self.render_library_artists(frame, left);
-            }
-            ActiveTab::Albums => {
-                self.render_library_albums(frame, left);
-            }
-            _ => {}
-        }
-        self.render_library_center(frame, &center);
-        self.render_library_right(frame, right);
-        self.render_player(frame, &center, false);
-        self.create_popup(frame);
-    }
-
-    /// Build the 6-chunk vertical layout shared by Library/Albums/Playlists in
-    /// narrow mode: [list, tracks, lyrics, queue, download, player]. Lyrics is
-    /// up to 5 rows (or 0 when hidden), download is 3 or 0, player follows the layout.
-    /// The remaining space is split between list/tracks/queue using the
-    /// preferred (a, b, c) percentages.
-    pub(crate) fn build_vertical_chunks(&self, app_container: Rect) -> std::rc::Rc<[Rect]> {
-        let player_height = self.preferences.player_layout().in_strip().height();
+    /// The stacked layout shared by Library/Albums/Playlists in narrow mode, as the same
+    /// (list, tracks + player, lyrics + queue + download) columns `build_horizontal_chunks` gives.
+    /// From six rows: [list, tracks, lyrics, queue, download, player]. Lyrics is up to 5 rows
+    /// (or 0 when hidden), download is 3 or 0, player follows the layout. The remaining space is
+    /// split between list/tracks/queue using the preferred (a, b, c) vertical pane ratios.
+    pub(crate) fn build_vertical_chunks(
+        &self,
+        app_container: Rect,
+    ) -> (PaneChunks, PaneChunks, PaneChunks) {
+        let player_height = self.player_height(self.preferences.player_layout().in_strip());
         let download_height = if self.download_item.is_some() { 3 } else { 0 };
         let lyrics_height = if self.show_lyrics_panel() {
             // up to 3 lines, fewer when that's all there is (a message counts as one); wrapped
@@ -134,7 +139,7 @@ impl App {
         };
         let (a, b, c) = self.preferences.vertical_pane_ratios;
 
-        Layout::default()
+        let chunks = Layout::default()
             .direction(Direction::Vertical)
             .constraints(vec![
                 Constraint::Fill(a),
@@ -144,7 +149,13 @@ impl App {
                 Constraint::Length(download_height),
                 Constraint::Length(player_height),
             ])
-            .split(app_container)
+            .split(app_container);
+
+        (
+            PaneChunks::from(vec![chunks[0]]),
+            PaneChunks::from(vec![chunks[1], chunks[5]]),
+            PaneChunks::from(vec![chunks[2], chunks[3], chunks[4]]),
+        )
     }
 
     fn render_download_bar(&self, frame: &mut Frame, area: Rect) {
@@ -159,7 +170,20 @@ impl App {
             self.spinner_stages[self.spinner], progress_text, download_item.name,
         ))
         .style(Style::default().fg(self.theme.resolve(&self.theme.foreground)))
-        .block(self.pane_block(false).title(self.pane_title("Downloading", false)));
+        .block(
+            self.pane_block(false).title(self.pane_title("Downloading", false)).title_top(
+                self.pane_count(
+                    format!(
+                        "{}/{}",
+                        (download_item.done + 1).min(download_item.total),
+                        download_item.total
+                    ),
+                    "",
+                    false,
+                )
+                .right_aligned(),
+            ),
+        );
 
         frame.render_widget(p, area);
     }
@@ -178,20 +202,10 @@ impl App {
         // built before `cover_art` is borrowed mutably below
         let block = self.pane_block(false).title(self.pane_title("Artwork", false));
         let chunk_area = block.inner(outer_area);
-        if self.preferences.crop_cover {
-            self.refit_cover(chunk_area.as_size());
-        }
-
-        let fitted = self.cover_art_fitted;
-        let Some(cover_art) = self.cover_art.as_mut() else {
+        let resize =
+            if self.preferences.crop_cover { Resize::Crop(None) } else { Resize::Scale(None) };
+        let Some((img_area, cover_art)) = self.fit_cover(chunk_area.as_size(), resize) else {
             return whole;
-        };
-
-        // a cropped cover was fitted to this box; working it out again binds on the wrong
-        // axis and rounds a cell up
-        let img_area = match fitted {
-            Some((width, height)) => Size::new(width, height),
-            None => cover_art.size_for(Resize::Scale(None), chunk_area.as_size()),
         };
 
         let block_height = img_area.height + 2;
@@ -210,24 +224,9 @@ impl App {
             width: img_area.width,
             height: img_area.height,
         };
-        let image = StatefulImage::default().resize(Resize::Scale(None));
-        frame.render_stateful_widget(image, centered, cover_art);
+        frame.render_stateful_widget(StatefulImage::default(), centered, cover_art);
 
         layout
-    }
-
-    fn render_library_left(&mut self, frame: &mut Frame, outer_layout: std::rc::Rc<[Rect]>) {
-        let left = self.render_artwork_pane(frame, outer_layout[0]);
-
-        match self.state.active_tab {
-            ActiveTab::Library => {
-                self.render_library_artists(frame, left);
-            }
-            ActiveTab::Albums => {
-                self.render_library_albums(frame, left);
-            }
-            _ => {}
-        }
     }
 
     fn render_library_artists(&mut self, frame: &mut Frame, left: std::rc::Rc<[Rect]>) {
@@ -281,10 +280,7 @@ impl App {
                     Style::default().fg(color)
                 };
 
-                // underline the matching search subsequence ranges
                 let mut item = Text::default();
-                let mut last_end = 0;
-
                 if artist.user_data.is_favorite {
                     item.push_span(Span::styled(
                         format!("{} ", self.symbols.favorite),
@@ -292,20 +288,10 @@ impl App {
                     ));
                 }
 
-                let all_subsequences =
-                    find_all_subsequences(&self.state.artists_search_term, &artist.name);
-                for (start, end) in all_subsequences {
-                    if last_end < start {
-                        item.push_span(Span::styled(&artist.name[last_end..start], base_style));
-                    }
-
-                    item.push_span(Span::styled(&artist.name[start..end], base_style.underlined()));
-
-                    last_end = end;
-                }
-
-                if last_end < artist.name.len() {
-                    item.push_span(Span::styled(&artist.name[last_end..], base_style));
+                // underline the matching search subsequence ranges
+                let matches = find_all_subsequences(&self.state.artists_search_term, &artist.name);
+                for span in ui::highlight_matches(&artist.name, &matches, base_style) {
+                    item.push_span(span);
                 }
 
                 // 0 means the server didn't say, not no albums
@@ -354,12 +340,7 @@ impl App {
 
         frame.render_stateful_widget(list, left[0], &mut view_state);
 
-        helpers::render_scrollbar(
-            frame,
-            left[0],
-            &mut self.state.artists_scroll_state,
-            &self.theme,
-        );
+        ui::render_scrollbar(frame, left[0], &mut self.state.artists_scroll_state, &self.theme);
 
         if self.locally_searching && self.state.active_section == ActiveSection::List {
             frame.render_widget(
@@ -393,7 +374,10 @@ impl App {
         if group_view {
             trailing_width = trailing_width.max("Albums".len());
         }
-        let name_width = self.left_name_width(album_block_inner, trailing_width);
+        let text_width = self.left_name_width(album_block_inner, trailing_width);
+        // albums get an artist column, a group row has none
+        let artist_width = if group_view { 0 } else { text_width * 3 / 10 };
+        let name_width = text_width.saturating_sub(if group_view { 0 } else { artist_width + 1 });
 
         let items_len = albums.len();
         let (window, mut view_state) = Self::visible_window(
@@ -422,55 +406,40 @@ impl App {
                     Style::default().fg(color)
                 };
 
-                // underline the matching search subsequence ranges
-                let mut item = Text::default();
-                let mut last_end = 0;
-
+                let mut name = Line::default();
                 if album.user_data.is_favorite {
-                    item.push_span(Span::styled(
+                    name.push_span(Span::styled(
                         format!("{} ", self.symbols.favorite),
                         Style::default().fg(self.theme.primary_color),
                     ));
                 }
 
-                let all_subsequences =
-                    find_all_subsequences(&self.state.albums_search_term, &album.name);
-                for (start, end) in all_subsequences {
-                    if last_end < start {
-                        item.push_span(Span::styled(&album.name[last_end..start], base_style));
-                    }
-
-                    item.push_span(Span::styled(&album.name[start..end], base_style.underlined()));
-
-                    last_end = end;
-                }
-
-                if last_end < album.name.len() {
-                    item.push_span(Span::styled(&album.name[last_end..], base_style));
+                // underline the matching search subsequence ranges
+                let matches = find_all_subsequences(&self.state.albums_search_term, &album.name);
+                for span in ui::highlight_matches(&album.name, &matches, base_style) {
+                    name.push_span(span);
                 }
 
                 let dim = Style::default().fg(self.theme.resolve(&self.theme.foreground_dim));
-                if !crate::album_groups::is_group_row(&album.id) {
+                let mut cells = vec![Cell::from(Self::ellipsize_line(name, name_width))];
+                if !group_view {
                     let artists = album
                         .album_artists
                         .iter()
                         .map(|a| a.name.as_str())
                         .collect::<Vec<&str>>()
                         .join(", ");
-                    item.push_span(Span::styled(
-                        format!(" {} {}", self.symbols.separator, artists),
-                        dim,
-                    ));
+                    cells.push(Cell::from(Self::ellipsize_line(
+                        Line::from(Span::styled(artists, dim)),
+                        artist_width,
+                    )));
                 }
-
-                Row::new(vec![
-                    Cell::from(Self::ellipsize(item, name_width)),
-                    Cell::from(
-                        Text::from(self.album_trailing_figure(album))
-                            .alignment(Alignment::Right)
-                            .style(dim),
-                    ),
-                ])
+                cells.push(Cell::from(
+                    Text::from(self.album_trailing_figure(album))
+                        .alignment(Alignment::Right)
+                        .style(dim),
+                ));
+                Row::new(cells)
             })
             .collect::<Vec<Row>>();
 
@@ -513,11 +482,14 @@ impl App {
             );
         }
 
-        let widths = vec![
-            Constraint::Percentage(100),
+        let mut widths = vec![Constraint::Percentage(100)];
+        if !group_view {
+            widths.push(Constraint::Length(artist_width as u16));
+        }
+        widths.extend([
             Constraint::Length(trailing_width as u16),
             Constraint::Length(1), // scrollbar compensation
-        ];
+        ]);
 
         let mut list = Table::new(items, widths)
             .block(album_block)
@@ -532,7 +504,7 @@ impl App {
 
         frame.render_stateful_widget(list, left[0], &mut view_state);
 
-        helpers::render_scrollbar(frame, left[0], &mut self.state.albums_scroll_state, &self.theme);
+        ui::render_scrollbar(frame, left[0], &mut self.state.albums_scroll_state, &self.theme);
 
         if self.locally_searching && self.state.active_section == ActiveSection::List {
             frame.render_widget(
@@ -625,7 +597,7 @@ impl App {
 
                 // counts lyric lines, not rows, so wrapping makes the thumb coarser
                 let mut lyrics_scroll_state = ScrollbarState::new(lyric_count).position(position);
-                helpers::render_scrollbar(frame, right[0], &mut lyrics_scroll_state, &self.theme);
+                ui::render_scrollbar(frame, right[0], &mut lyrics_scroll_state, &self.theme);
             }
         }
         self.render_library_queue(frame, right[1]);
@@ -659,12 +631,15 @@ impl App {
         let start = offset.min(total);
         let end = start.saturating_add(height).saturating_add(1).min(total);
 
+        // short of the cursor, and the scrollbar with a gap before it
+        let width = (queue_block.inner(area).width as usize)
+            .saturating_sub(Line::from(self.selector()).width() + 2);
         let items = self.state.queue[start..end]
             .iter()
             .enumerate()
             .map(|(row, song)| {
                 let index = start + row;
-                let mut text = Text::default();
+                let mut text = Line::default();
 
                 if song.is_in_queue {
                     text.push_span(Span::styled(
@@ -701,14 +676,12 @@ impl App {
 
                 text.push_span(Span::styled(song.name.as_str(), Style::default().fg(main_fg)));
 
-                let artist_list = song.artists.join(", ");
-
-                text.push_span(Span::styled(
-                    format!(" {} {}", self.symbols.separator, artist_list),
+                let artists = Line::from(Span::styled(
+                    format!(" {} {}", self.symbols.separator, song.artists.join(", ")),
                     Style::default().fg(artist_fg),
                 ));
 
-                ListItem::new(text)
+                ListItem::new(Self::ellipsize_with_trail(text, artists, width))
             })
             .collect::<Vec<ListItem>>();
 
@@ -743,9 +716,14 @@ impl App {
             return;
         }
 
-        let remaining_queue_duration = helpers::format_ticks(
-            self.state.queue.iter().skip(current).map(|s| s.run_time_ticks).sum::<u64>(),
-        );
+        // counts down through the playing track
+        let after: u64 = self.state.queue.iter().skip(current + 1).map(|s| s.run_time_ticks).sum();
+        let playing = self.state.queue.get(current).map_or(0.0, |s| {
+            (s.run_time_ticks as f64 / 10_000_000.0 - self.state.current_playback_state.position)
+                .max(0.0)
+        });
+        let remaining_queue_duration =
+            helpers::format_seconds(after / 10_000_000 + playing.ceil() as u64);
 
         let list = List::new(items)
             .block(
@@ -793,7 +771,7 @@ impl App {
             self.state.selected_queue_item.selected().unwrap_or(current)
         };
         let mut queue_scroll_state = ScrollbarState::new(total).position(position);
-        helpers::render_scrollbar(frame, area, &mut queue_scroll_state, &self.theme);
+        ui::render_scrollbar(frame, area, &mut queue_scroll_state, &self.theme);
     }
 
     fn render_library_center(&mut self, frame: &mut Frame, center: &std::rc::Rc<[Rect]>) {
@@ -810,10 +788,9 @@ impl App {
 
         let mut track_highlight_style = self.selection_style(focused);
 
-        // let selected_track = self.get_id_of_selected(&self.tracks, Selectable::Track);
         let selected_track = match self.state.active_tab {
-            ActiveTab::Library => self.get_id_of_selected(&self.tracks, Selectable::Track),
-            ActiveTab::Albums => self.get_id_of_selected(&self.album_tracks, Selectable::Track),
+            ActiveTab::Library => self.selected_id(Selectable::Track),
+            ActiveTab::Albums => self.selected_id(Selectable::AlbumTrack),
             _ => return,
         };
         if current_track.is_some() && current_track.unwrap().id == selected_track {
@@ -860,7 +837,7 @@ impl App {
             }
         }
 
-        helpers::render_scrollbar(
+        ui::render_scrollbar(
             frame,
             center[0],
             if self.state.active_tab == ActiveTab::Library {
@@ -909,42 +886,84 @@ impl App {
             .map_or(0, |ticks| helpers::format_ticks(ticks).len())
             .max("Duration".len());
 
-        let body_height = (track_block.inner(center[0]).height as usize).saturating_sub(1);
-        let (window, mut view_state) =
-            Self::visible_window(&mut self.state.selected_track, rows.len(), body_height, 0);
+        let table_inner = track_block.inner(center[0]);
+        let body_height = (table_inner.height as usize).saturating_sub(1);
 
-        let items = rows[window]
+        // search results aren't grouped by album
+        let covers = self.preferences.album_covers
+            && self.picker.is_some()
+            && self.state.tracks_search_term.is_empty()
+            && center[0].width >= ALBUM_COVER_MIN_PANE;
+        let cover_rows = self.preferences.album_cover_rows;
+        let cover_width = self.square_width(cover_rows);
+        // covers sit in the padding, clear of the cursor bar
+        let track_block = if covers {
+            track_block.padding(Padding::left(ALBUM_COVER_MARGIN + cover_width + 1))
+        } else {
+            track_block
+        };
+
+        // the header of an album scrolled into, drawn over the top row
+        let searching = !self.state.tracks_search_term.is_empty();
+        let sticky_header = |start: usize| {
+            view.header_at_or_above(&self.tracks, start)
+                .map(|(row, _)| row)
+                .filter(|&row| !searching && row < start)
+        };
+        let (mut window, mut view_state) =
+            Self::visible_window(&mut self.state.selected_track, rows.len(), body_height, 0);
+        if sticky_header(window.start).is_some()
+            && self.state.selected_track.selected() == Some(window.start)
+        {
+            *self.state.selected_track.offset_mut() -= 1;
+            (window, view_state) =
+                Self::visible_window(&mut self.state.selected_track, rows.len(), body_height, 0);
+        }
+        let mut models = rows[window.clone()].to_vec();
+        if let Some(header) = sticky_header(window.start) {
+            models[0] = rows[header];
+        }
+        // the window has a spare, partly drawn row
+        let whole_rows = window.len().min(body_height);
+        let cover_slots = if covers {
+            crate::discography::album_cover_slots(
+                &self.tracks,
+                rows,
+                window.start..window.start + whole_rows,
+                cover_rows as usize,
+            )
+        } else {
+            vec![]
+        };
+
+        let mut ruled_gaps: Vec<usize> = vec![];
+        let items = models
             .iter()
-            .map(|&model| {
+            .enumerate()
+            .map(|(line, &model)| {
                 let track = &self.tracks[model];
                 let title_str = track.name.to_string();
 
                 if track.is_album_header() {
                     let duration = helpers::format_ticks(track.run_time_ticks);
 
-                    let album_id = track.header_album_id().unwrap_or_default().to_string();
+                    let album_id = track.header_album_id().unwrap_or_default();
+                    // by position, a lookup by id scans the whole discography
+                    let album = &self.tracks[crate::discography::album_span(&self.tracks, model)];
 
-                    let (any_queued, any_downloading, any_not_downloaded, all_downloaded) =
-                        crate::discography::album_tracks(&self.tracks, &album_id).into_iter().fold(
-                            (false, false, false, true),
-                            |(aq, ad, and, all), track| {
-                                (
-                                    aq || matches!(track.download_status, DownloadStatus::Queued),
-                                    ad || matches!(
-                                        track.download_status,
-                                        DownloadStatus::Downloading
-                                    ),
-                                    and || matches!(
-                                        track.download_status,
-                                        DownloadStatus::NotDownloaded
-                                    ),
-                                    all && matches!(
-                                        track.download_status,
-                                        DownloadStatus::Downloaded
-                                    ),
-                                )
-                            },
-                        );
+                    let (any_queued, any_downloading, any_not_downloaded, all_downloaded) = album
+                        .iter()
+                        .fold((false, false, false, true), |(aq, ad, and, all), track| {
+                            (
+                                aq || matches!(track.download_status, DownloadStatus::Queued),
+                                ad || matches!(track.download_status, DownloadStatus::Downloading),
+                                and || matches!(
+                                    track.download_status,
+                                    DownloadStatus::NotDownloaded
+                                ),
+                                all && matches!(track.download_status, DownloadStatus::Downloaded),
+                            )
+                        });
 
                     let download_status =
                         match (any_queued, any_downloading, all_downloaded, any_not_downloaded) {
@@ -962,18 +981,14 @@ impl App {
                     // a collapsed album hides the now-playing highlight, so surface it on the
                     // header.
                     let plays_hidden_current =
-                        plays_current && self.collapsed_albums.contains(&album_id);
+                        plays_current && self.collapsed_albums.contains(album_id);
                     // tick once the whole album is marked, dot while only part of it is
                     let album_mark = if select_mode {
-                        let tracks = crate::discography::album_tracks(&self.tracks, &album_id);
-                        let total = tracks.iter().filter(|t| !t.is_album_header()).count();
-                        let marked = tracks
-                            .iter()
-                            .filter(|t| !t.is_album_header() && self.select.is_selected(&t.id))
-                            .count();
+                        let marked =
+                            album.iter().filter(|t| self.select.is_selected(&t.id)).count();
                         match marked {
                             0 => crate::ui::Mark::None,
-                            n if n == total => crate::ui::Mark::Selected,
+                            n if n == album.len() => crate::ui::Mark::Selected,
                             _ => crate::ui::Mark::Partial,
                         }
                     } else {
@@ -1010,31 +1025,70 @@ impl App {
                             .not_bold(),
                         );
                     }
-                    let mut title_cell = Cell::from(title)
-                        .column_span(if show_album_column { 2 } else { 1 })
-                        .fg(header_fg);
                     if plays_current {
-                        title_cell = title_cell.italic();
+                        title = title.italic();
                     }
-                    cells.push(title_cell);
-                    if show_disc {
-                        cells.push(Cell::from(""));
+                    let rule = (self.preferences.album_dividers
+                        && !self.collapsed_albums.contains(album_id))
+                    .then(|| {
+                        // cells clip it to their width
+                        Span::from("─".repeat(table_inner.width as usize))
+                            .fg(self.theme.resolve(&self.theme.foreground_dim))
+                            .not_bold()
+                            .not_italic()
+                    });
+                    if let Some(rule) = &rule {
+                        title.push_span(" ");
+                        title.push_span(rule.clone());
                     }
-                    if self.client.is_some() {
-                        cells.push(Cell::from(download_status));
+
+                    // disc, ⇊, ♥, ♪, Plays: marks get their own cell, the rule spans the rest
+                    let download =
+                        (!download_status.is_empty()).then(|| Cell::from(download_status));
+                    let favorite = track.user_data.is_favorite.then(|| {
+                        Cell::from(self.symbols.favorite.as_str()).fg(self.theme.primary_color)
+                    });
+                    let columns = [
+                        (show_disc, None),
+                        (self.client.is_some(), download),
+                        (true, favorite),
+                        (show_lyrics_column, None),
+                        (true, None),
+                    ];
+                    let mut pending = Some(Cell::from(title).fg(header_fg));
+                    let mut span = if show_album_column { 2 } else { 1 };
+                    for (_, mark) in columns.into_iter().filter(|(shown, _)| *shown) {
+                        match (mark, &rule) {
+                            (None, Some(rule)) => {
+                                pending.get_or_insert_with(|| Cell::from(rule.clone()));
+                                span += 1;
+                            }
+                            (mark, _) => {
+                                if let Some(cell) = pending.take() {
+                                    cells.push(cell.column_span(span));
+                                }
+                                // not unwrap_or_default: a default cell spans no columns
+                                cells.push(mark.unwrap_or_else(|| Cell::from("")));
+                                span = 0;
+                            }
+                        }
                     }
-                    cells.push(
-                        Cell::from(if track.user_data.is_favorite {
-                            &self.symbols.favorite
-                        } else {
-                            ""
-                        })
-                        .style(Style::default().fg(self.theme.primary_color)),
-                    );
-                    if show_lyrics_column {
-                        cells.push(Cell::from(""));
+                    if let Some(cell) = pending {
+                        cells.push(cell.column_span(span));
                     }
-                    cells.push(Cell::from("")); // Plays
+
+                    let slack = max_duration_len.saturating_sub(duration.len());
+                    let duration = match rule.filter(|_| slack > 0) {
+                        Some(rule) => {
+                            ruled_gaps.push(line);
+                            Line::from(vec![
+                                Span::styled("─".repeat(slack - 1), rule.style),
+                                Span::from(" "),
+                                Span::from(duration),
+                            ])
+                        }
+                        None => Line::from(duration),
+                    };
                     cells.push(Cell::from(Text::from(duration).alignment(Alignment::Right)).bold());
 
                     let mut row = Row::new(cells).style(Style::default().fg(header_fg)).bold();
@@ -1051,44 +1105,7 @@ impl App {
 
                 let is_selected = select_mode && self.select.is_selected(&track.id);
                 let dimmed = select_mode && !is_selected;
-                let color = if dimmed {
-                    self.theme.resolve(&self.theme.foreground_dim)
-                } else if track.id == self.active_song_id {
-                    self.theme.primary_color
-                } else if track.disliked {
-                    self.theme.resolve(&self.theme.foreground_dim)
-                } else {
-                    self.theme.resolve(&self.theme.foreground)
-                };
-
-                let number_color = if dimmed || track.disliked {
-                    self.theme.resolve(&self.theme.foreground_dim)
-                } else if track.id == self.active_song_id {
-                    self.theme.primary_color
-                } else if is_selected {
-                    self.theme.resolve(&self.theme.foreground)
-                } else {
-                    self.theme.resolve(&self.theme.foreground_dim)
-                };
-
-                let mut title = vec![];
-                let mut last_end = 0;
-                for (start, end) in &all_subsequences {
-                    if &last_end < start {
-                        title.push(Span::styled(
-                            &track.name[last_end..*start],
-                            Style::default().fg(color),
-                        ));
-                    }
-                    title.push(Span::styled(
-                        &track.name[*start..*end],
-                        Style::default().fg(color).underlined(),
-                    ));
-                    last_end = *end;
-                }
-                if last_end < track.name.len() {
-                    title.push(Span::styled(&track.name[last_end..], Style::default().fg(color)));
-                }
+                let (color, number_color) = self.track_colors(track, dimmed, is_selected);
 
                 let mut cells: Vec<Cell> = vec![];
                 if select_mode {
@@ -1105,7 +1122,11 @@ impl App {
                 cells.push(Cell::from(if all_subsequences.is_empty() {
                     title_str.into()
                 } else {
-                    Line::from(title)
+                    Line::from(ui::highlight_matches(
+                        &track.name,
+                        &all_subsequences,
+                        Style::default().fg(color),
+                    ))
                 }));
 
                 if show_album_column {
@@ -1120,47 +1141,7 @@ impl App {
                     }));
                 }
 
-                // ⇊ (download)
-                if self.client.is_some() {
-                    cells.push(Cell::from(match track.download_status {
-                        DownloadStatus::Downloaded => Line::from(self.symbols.downloaded.as_str()),
-                        DownloadStatus::Queued => Line::from(self.symbols.queued.as_str()),
-                        DownloadStatus::Downloading => {
-                            Line::from(self.spinner_stages[self.spinner].as_str())
-                        }
-                        DownloadStatus::NotDownloaded => Line::from(""),
-                    }));
-                }
-
-                // ♥ (favorite) - dims along with the rest of the row it sits on
-                cells.push(
-                    Cell::from(if track.user_data.is_favorite {
-                        &self.symbols.favorite
-                    } else {
-                        ""
-                    })
-                    .style(Style::default().fg(if dimmed {
-                        self.theme.resolve(&self.theme.foreground_dim)
-                    } else {
-                        self.theme.primary_color
-                    })),
-                );
-
-                // ♪
-                if show_lyrics_column {
-                    cells.push(Cell::from(if track.has_lyrics {
-                        self.symbols.lyrics.as_str()
-                    } else {
-                        ""
-                    }));
-                }
-
-                // plays
-                cells.push(Cell::from(format!("{}", track.user_data.play_count)));
-
-                // duration
-                let duration_str = helpers::format_ticks(track.run_time_ticks);
-                cells.push(Cell::from(Text::from(duration_str).alignment(Alignment::Right)));
+                self.push_track_status_cells(&mut cells, track, dimmed, show_lyrics_column);
 
                 let mut style = Style::default().fg(color);
                 if track.id == self.active_song_id {
@@ -1187,16 +1168,7 @@ impl App {
         if show_disc {
             widths.push(Constraint::Length(1));
         }
-        if self.client.is_some() {
-            widths.push(Constraint::Length(1)); // ⇊
-        }
-        widths.push(Constraint::Length(1)); // ♥
-        if show_lyrics_column {
-            widths.push(Constraint::Length(1)); // ♪
-        }
-        widths.push(Constraint::Length(5)); // Plays
-        widths.push(Constraint::Length(max_duration_len as u16)); // Duration
-        widths.push(Constraint::Length(2)); // scrollbar compensation
+        self.push_track_status_widths(&mut widths, show_lyrics_column, max_duration_len as u16);
 
         if self.tracks.is_empty() {
             // show a spinner while the discography is being fetched
@@ -1257,15 +1229,7 @@ impl App {
         if show_disc {
             header_cells.push(&self.symbols.disc);
         }
-        if self.client.is_some() {
-            header_cells.push(&self.symbols.downloaded);
-        }
-        header_cells.push(&self.symbols.favorite);
-        if show_lyrics_column {
-            header_cells.push(self.symbols.lyrics.as_str());
-        }
-        header_cells.push("Plays");
-        header_cells.push("Duration");
+        self.push_track_status_header(&mut header_cells, show_lyrics_column);
 
         let table = Table::new(items, widths)
             .block(
@@ -1327,6 +1291,84 @@ impl App {
 
         frame.render_widget(Clear, center[0]);
         frame.render_stateful_widget(table, center[0], &mut view_state);
+
+        Self::render_rule_gaps(
+            frame,
+            table_inner,
+            &ruled_gaps,
+            whole_rows,
+            max_duration_len as u16,
+        );
+
+        if covers {
+            self.render_album_covers(frame, table_inner, cover_width, cover_rows, cover_slots);
+        }
+    }
+
+    /// The rule across the column gap before the duration, which no cell reaches.
+    fn render_rule_gaps(
+        frame: &mut Frame,
+        area: Rect,
+        rows: &[usize],
+        whole_rows: usize,
+        duration_width: u16,
+    ) {
+        // scrollbar compensation, gap, duration, gap
+        let Some(x) = area.right().checked_sub(2 + 1 + duration_width + 1) else {
+            return;
+        };
+        let buffer = frame.buffer_mut();
+        for &row in rows.iter().filter(|&&row| row < whole_rows) {
+            let y = area.y + 1 + row as u16;
+            if x > area.x && y < area.bottom() {
+                // a copy of the rule beside it, selection highlight and all
+                buffer[(x, y)] = buffer[(x - 1, y)].clone();
+            }
+        }
+    }
+
+    /// Draws the covers into the strip left of the tracks.
+    fn render_album_covers(
+        &mut self,
+        frame: &mut Frame,
+        area: Rect,
+        width: u16,
+        rows: u16,
+        slots: Vec<crate::discography::CoverSlot>,
+    ) {
+        let Some(picker) = self.picker.as_ref() else {
+            return;
+        };
+        let font = picker.font_size();
+        let edge = (width as u32 * font.width as u32).max(rows as u32 * font.height as u32);
+
+        for slot in slots {
+            let Some(album_id) = self.tracks[slot.header].header_album_id() else {
+                continue;
+            };
+            let cover = Rect {
+                x: area.x + ALBUM_COVER_MARGIN,
+                // under the column names
+                y: area.y + 1 + slot.top as u16,
+                width,
+                height: slot.shown.len() as u16,
+            };
+            if cover.right() > area.right() || cover.bottom() > area.bottom() {
+                continue;
+            }
+            let whole = Size::new(width, slot.rows as u16);
+            let shown = slot.shown.start as u16..slot.shown.end as u16;
+            let Some(image) =
+                self.album_covers.get(album_id, edge, whole, shown, picker, self.rounded_art)
+            else {
+                continue;
+            };
+            frame.render_stateful_widget(
+                StatefulImage::default().resize(Resize::Fit(None)),
+                cover,
+                image,
+            );
+        }
     }
 
     fn render_album_tracks_table(
@@ -1361,44 +1403,7 @@ impl App {
                 let is_selected = select_mode && self.select.is_selected(&track.id);
 
                 let dimmed = select_mode && !is_selected;
-                let color = if dimmed {
-                    self.theme.resolve(&self.theme.foreground_dim)
-                } else if track.id == self.active_song_id {
-                    self.theme.primary_color
-                } else if track.disliked {
-                    self.theme.resolve(&self.theme.foreground_dim)
-                } else {
-                    self.theme.resolve(&self.theme.foreground)
-                };
-
-                let number_color = if dimmed || track.disliked {
-                    self.theme.resolve(&self.theme.foreground_dim)
-                } else if track.id == self.active_song_id {
-                    self.theme.primary_color
-                } else if is_selected {
-                    self.theme.resolve(&self.theme.foreground)
-                } else {
-                    self.theme.resolve(&self.theme.foreground_dim)
-                };
-
-                let mut title = vec![];
-                let mut last_end = 0;
-                for (start, end) in &all_subsequences {
-                    if &last_end < start {
-                        title.push(Span::styled(
-                            &track.name[last_end..*start],
-                            Style::default().fg(color),
-                        ));
-                    }
-                    title.push(Span::styled(
-                        &track.name[*start..*end],
-                        Style::default().fg(color).underlined(),
-                    ));
-                    last_end = *end;
-                }
-                if last_end < track.name.len() {
-                    title.push(Span::styled(&track.name[last_end..], Style::default().fg(color)));
-                }
+                let (color, number_color) = self.track_colors(track, dimmed, is_selected);
 
                 let mut cells: Vec<Cell> = vec![];
                 if select_mode {
@@ -1415,7 +1420,11 @@ impl App {
                 cells.push(Cell::from(if all_subsequences.is_empty() {
                     track.name.to_string().into()
                 } else {
-                    Line::from(title)
+                    Line::from(ui::highlight_matches(
+                        &track.name,
+                        &all_subsequences,
+                        Style::default().fg(color),
+                    ))
                 }));
 
                 if show_disc {
@@ -1426,49 +1435,7 @@ impl App {
                     }));
                 }
 
-                // ⇊
-                if self.client.is_some() {
-                    cells.push(Cell::from(match track.download_status {
-                        DownloadStatus::Downloaded => Line::from(self.symbols.downloaded.as_str()),
-                        DownloadStatus::Queued => Line::from(self.symbols.queued.as_str()),
-                        DownloadStatus::Downloading => {
-                            Line::from(self.spinner_stages[self.spinner].as_str())
-                        }
-                        DownloadStatus::NotDownloaded => Line::from(""),
-                    }));
-                }
-
-                // ♥ - dims along with the rest of the row it sits on
-                cells.push(
-                    Cell::from(if track.user_data.is_favorite {
-                        &self.symbols.favorite
-                    } else {
-                        ""
-                    })
-                    .style(Style::default().fg(if dimmed {
-                        self.theme.resolve(&self.theme.foreground_dim)
-                    } else {
-                        self.theme.primary_color
-                    })),
-                );
-
-                // ♪
-                if show_lyrics_column {
-                    cells.push(Cell::from(if track.has_lyrics {
-                        self.symbols.lyrics.as_str()
-                    } else {
-                        ""
-                    }));
-                }
-
-                // plays
-                cells.push(Cell::from(format!("{}", track.user_data.play_count)));
-
-                // duration
-                cells.push(Cell::from(
-                    Text::from(helpers::format_ticks(track.run_time_ticks))
-                        .alignment(Alignment::Right),
-                ));
+                self.push_track_status_cells(&mut cells, track, dimmed, show_lyrics_column);
 
                 let mut row_style = Style::default().fg(color);
                 if track.id == self.active_song_id {
@@ -1491,16 +1458,7 @@ impl App {
         if show_disc {
             widths.push(Constraint::Length(1));
         }
-        if self.client.is_some() {
-            widths.push(Constraint::Length(1)); // ⇊
-        }
-        widths.push(Constraint::Length(1)); // ♥
-        if show_lyrics_column {
-            widths.push(Constraint::Length(1)); // ♪
-        }
-        widths.push(Constraint::Length(5)); // Plays
-        widths.push(Constraint::Length("Duration".len() as u16));
-        widths.push(Constraint::Length(2)); // scrollbar compensation
+        self.push_track_status_widths(&mut widths, show_lyrics_column, "Duration".len() as u16);
 
         if self.album_tracks.is_empty() {
             // show a spinner while the album is being fetched
@@ -1549,15 +1507,7 @@ impl App {
         if show_disc {
             header_cells.push(&self.symbols.disc);
         }
-        if self.client.is_some() {
-            header_cells.push(&self.symbols.downloaded);
-        }
-        header_cells.push(&self.symbols.favorite);
-        if show_lyrics_column {
-            header_cells.push(self.symbols.lyrics.as_str());
-        }
-        header_cells.push("Plays");
-        header_cells.push("Duration");
+        self.push_track_status_header(&mut header_cells, show_lyrics_column);
 
         let release =
             format_release_date(&self.state.current_album.premiere_date).unwrap_or_default();
@@ -1663,77 +1613,6 @@ impl App {
         }
     }
 
-    pub(crate) fn player_height(&self) -> u16 {
-        self.preferences.player_layout().height()
-    }
-
-    /// Rebuild the cover cropped to whole cells. The box rounds to the nearest cell rather
-    /// than up, so under half a row or column is lost.
-    pub(crate) fn refit_cover(&mut self, available: Size) {
-        let (Some(picker), Some(source)) = (self.picker.as_ref(), self.cover_art_source.as_ref())
-        else {
-            return;
-        };
-        let font = picker.font_size();
-        let (source_width, source_height) = (source.width(), source.height());
-        if source_width == 0 || source_height == 0 || font.width == 0 || font.height == 0 {
-            return;
-        }
-
-        let width = available.width.min(
-            ((source_width * font.height as u32) as f32
-                / (source_height * font.width as u32) as f32
-                * available.height as f32)
-                .round() as u16,
-        );
-        let pixel_width = width as u32 * font.width as u32;
-        let height = ((pixel_width * source_height) as f32
-            / (source_width * font.height as u32) as f32)
-            .round()
-            .max(1.0) as u16;
-        if width == 0 || height == 0 {
-            return;
-        }
-        if self.cover_art_fitted == Some((width, height)) {
-            return;
-        }
-
-        let pixel_height = height as u32 * font.height as u32;
-        // rounded away from the box's aspect: a pixel over costs a whole cell to `ceil`
-        let (crop_width, crop_height) = if source_width * pixel_height > source_height * pixel_width
-        {
-            ((source_height * pixel_width).div_ceil(pixel_height).min(source_width), source_height)
-        } else {
-            (source_width, (source_width * pixel_height / pixel_width).max(1))
-        };
-        let cropped = source.crop_imm(
-            (source_width - crop_width) / 2,
-            (source_height - crop_height) / 2,
-            crop_width,
-            crop_height,
-        );
-
-        if let Some(picker) = self.picker.as_mut() {
-            self.cover_art = Some(picker.new_resize_protocol(cropped));
-            self.cover_art_fitted = Some((width, height));
-        }
-    }
-
-    pub(crate) fn clear_cover_art(&mut self) {
-        self.cover_art = None;
-        self.cover_art_source = None;
-        self.cover_art_fitted = None;
-        self.cover_art_path.clear();
-    }
-
-    pub(crate) fn reset_cover_fit(&mut self) {
-        self.cover_art_fitted = None;
-        if let (Some(picker), Some(source)) = (self.picker.as_mut(), self.cover_art_source.as_ref())
-        {
-            self.cover_art = Some(picker.new_resize_protocol(source.clone()));
-        }
-    }
-
     /// Columns covered by a square image `height` rows tall, from the terminal's cell aspect.
     fn square_width(&self, height: u16) -> u16 {
         let font = self.picker.as_ref().map(|picker| picker.font_size());
@@ -1829,6 +1708,9 @@ impl App {
         if inner.is_empty() {
             return;
         }
+        if self.nothing_playing() {
+            return self.render_player_idle(frame, inner);
+        }
 
         // a fixed square slot - covers aren't all 1:1, and sizing it to each one would shift
         // the text on every song change
@@ -1842,9 +1724,8 @@ impl App {
         .split(inner);
 
         if art_width > 0 {
-            if let Some(art) = self.cover_art.as_mut() {
-                let slot = columns[0];
-                let size = art.size_for(Resize::Fit(None), slot.as_size());
+            let slot = columns[0];
+            if let Some((size, art)) = self.fit_cover(slot.as_size(), Resize::Fit(None)) {
                 let centered = Rect {
                     x: slot.x + slot.width.saturating_sub(size.width) / 2,
                     y: slot.y + slot.height.saturating_sub(size.height) / 2,
@@ -1873,13 +1754,6 @@ impl App {
 
         let song = self.state.queue.get(self.state.current_playback_state.current_index);
         let Some(song) = song else {
-            frame.render_widget(
-                Paragraph::new(
-                    "Nothing playing".fg(self.theme.resolve(&self.theme.foreground_dim)),
-                ),
-                title_row,
-            );
-            self.render_progress(frame, rail_row, None);
             return;
         };
 
@@ -1960,6 +1834,9 @@ impl App {
         if inner.is_empty() {
             return;
         }
+        if self.nothing_playing() {
+            return self.render_player_idle(frame, inner);
+        }
 
         let art_width =
             if with_cover { self.square_width(inner.height).min(inner.width / 3) } else { 0 };
@@ -1971,9 +1848,8 @@ impl App {
         .split(inner);
 
         if art_width > 0 {
-            if let Some(art) = self.cover_art.as_mut() {
-                let slot = columns[0];
-                let size = art.size_for(Resize::Fit(None), slot.as_size());
+            let slot = columns[0];
+            if let Some((size, art)) = self.fit_cover(slot.as_size(), Resize::Fit(None)) {
                 let centered = Rect {
                     x: slot.x + slot.width.saturating_sub(size.width) / 2,
                     y: slot.y + slot.height.saturating_sub(size.height) / 2,
@@ -1995,15 +1871,8 @@ impl App {
         .split(columns[2]);
         let (title_row, artists_row, rail_row, metadata_row) = (rows[0], rows[1], rows[2], rows[3]);
 
-        let song = self.state.queue.get(self.state.current_playback_state.current_index);
-        let Some(song) = song else {
-            frame.render_widget(
-                Paragraph::new(
-                    "Nothing playing".fg(self.theme.resolve(&self.theme.foreground_dim)),
-                ),
-                title_row,
-            );
-            self.render_progress(frame, rail_row, None);
+        let Some(song) = self.state.queue.get(self.state.current_playback_state.current_index)
+        else {
             return;
         };
 
@@ -2038,6 +1907,29 @@ impl App {
         frame.render_widget(
             Paragraph::new(Self::ellipsize(metadata.into(), width)).centered(),
             metadata_row,
+        );
+    }
+
+    fn nothing_playing(&self) -> bool {
+        self.state.queue.get(self.state.current_playback_state.current_index).is_none()
+    }
+
+    /// Borders included. Idle, every layout shrinks to a single line.
+    pub(crate) fn player_height(&self, layout: PlayerLayout) -> u16 {
+        if self.nothing_playing() {
+            3
+        } else {
+            layout.height()
+        }
+    }
+
+    fn render_player_idle(&self, frame: &mut Frame, inner: Rect) {
+        let [row] =
+            Layout::vertical([Constraint::Length(1)]).flex(layout::Flex::Center).areas(inner);
+        frame.render_widget(
+            Paragraph::new("Nothing playing".fg(self.theme.resolve(&self.theme.foreground_dim)))
+                .centered(),
+            row,
         );
     }
 
@@ -2147,8 +2039,6 @@ impl App {
 
     pub fn render_zen(&mut self, frame: &mut Frame) {
         let area = frame.area();
-        let current_song = self.state.queue.get(self.state.current_playback_state.current_index);
-
         let has_cover = self.cover_art.is_some();
 
         let has_lyrics =
@@ -2197,20 +2087,20 @@ impl App {
                 height: cover_area.height.saturating_sub(margin * 2),
             };
 
-            if let Some(cover_art) = self.cover_art.as_mut() {
-                let img_size =
-                    cover_art.size_for(Resize::Scale(None), Size::new(inset.width, inset.height));
+            if let Some((img_size, cover_art)) =
+                self.fit_cover(Size::new(inset.width, inset.height), Resize::Scale(None))
+            {
                 let centered = Rect {
                     x: inset.x + (inset.width.saturating_sub(img_size.width)) / 2,
                     y: inset.y + (inset.height.saturating_sub(img_size.height)) / 2,
                     width: img_size.width,
                     height: img_size.height,
                 };
-                let image = StatefulImage::default().resize(Resize::Scale(None));
-                frame.render_stateful_widget(image, centered, cover_art);
+                frame.render_stateful_widget(StatefulImage::default(), centered, cover_art);
             }
         }
 
+        let current_song = self.state.queue.get(self.state.current_playback_state.current_index);
         let lines: Vec<Line> = match current_song {
             Some(song) => {
                 let title = Line::from(vec![
@@ -2315,10 +2205,9 @@ impl App {
 
         self.render_progress(frame, progress_area, current_song);
 
-        // leaving is the only thing zen changes - every other key is the one it always was
         let hint = Line::from(vec![
+            "Exit ".fg(self.theme.resolve(&self.theme.foreground)),
             self.key_hint(&Action::Cancel, "<Esc>").fg(self.theme.primary_color).bold(),
-            " to exit".fg(self.theme.resolve(&self.theme.foreground)),
         ])
         .centered();
 

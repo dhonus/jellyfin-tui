@@ -1,7 +1,9 @@
 use std::collections::HashSet;
 
 use super::{collapsed, model, visible_ids};
-use crate::discography::{album_span, album_tracks, header_index, DiscographyView};
+use crate::discography::{
+    album_cover_slots, album_span, album_tracks, header_index, CoverSlot, DiscographyView,
+};
 
 fn sample() -> Vec<crate::client::DiscographySong> {
     model(&[("A", &["a1", "a2"]), ("B", &["b1"]), ("C", &["c1", "c2", "c3"])])
@@ -125,4 +127,72 @@ fn album_tracks_of_an_unknown_album_is_empty() {
     let tracks = sample();
     assert!(album_tracks(&tracks, "nope").is_empty());
     assert_eq!(header_index(&tracks, "nope"), None);
+}
+
+/// Rows 0..=6 are A, 7..=8 B, 9..=14 C.
+fn covers() -> Vec<crate::client::DiscographySong> {
+    model(&[
+        ("A", &["a1", "a2", "a3", "a4", "a5", "a6"]),
+        ("B", &["b1"]),
+        ("C", &["c1", "c2", "c3", "c4", "c5"]),
+    ])
+}
+
+fn slot(header: usize, top: usize, rows: usize, shown: std::ops::Range<usize>) -> CoverSlot {
+    CoverSlot { header, top, rows, shown }
+}
+
+#[test]
+fn an_expanded_album_gets_its_whole_cover_and_a_short_one_a_band() {
+    let tracks = covers();
+    let view = DiscographyView::build(&tracks, "", &HashSet::new());
+
+    assert_eq!(
+        album_cover_slots(&tracks, view.rows(), 0..15, 5),
+        vec![slot(0, 0, 5, 0..5), slot(7, 7, 2, 0..2), slot(9, 9, 5, 0..5)]
+    );
+}
+
+#[test]
+fn a_collapsed_album_gets_a_one_row_band() {
+    let tracks = covers();
+    let view = DiscographyView::build(&tracks, "", &collapsed(&["A", "C"]));
+
+    // rows: A header, B header, b1, C header
+    assert_eq!(
+        album_cover_slots(&tracks, view.rows(), 0..10, 5),
+        vec![slot(0, 0, 1, 0..1), slot(7, 1, 2, 0..2), slot(9, 3, 1, 0..1)]
+    );
+}
+
+#[test]
+fn a_cover_scrolls_off_the_top_with_its_rows() {
+    let tracks = covers();
+    let view = DiscographyView::build(&tracks, "", &HashSet::new());
+
+    // cut at the top
+    assert_eq!(album_cover_slots(&tracks, view.rows(), 3..12, 5)[0], slot(0, 0, 5, 3..5));
+    // past the cover, nothing
+    assert_eq!(album_cover_slots(&tracks, view.rows(), 5..12, 5)[0], slot(7, 2, 2, 0..2));
+}
+
+#[test]
+fn a_cover_is_cut_off_at_the_bottom_of_the_window() {
+    let tracks = covers();
+    let view = DiscographyView::build(&tracks, "", &HashSet::new());
+
+    assert_eq!(
+        album_cover_slots(&tracks, view.rows(), 0..11, 5),
+        vec![slot(0, 0, 5, 0..5), slot(7, 7, 2, 0..2), slot(9, 9, 5, 0..2)]
+    );
+}
+
+#[test]
+fn rows_without_a_header_get_no_cover() {
+    let mut tracks = covers();
+    tracks.retain(|t| !t.is_album_header());
+    let rows = (0..tracks.len()).collect::<Vec<_>>();
+
+    assert!(album_cover_slots(&tracks, &rows, 0..tracks.len(), 5).is_empty());
+    assert!(album_cover_slots(&tracks, &[], 0..10, 5).is_empty());
 }

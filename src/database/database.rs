@@ -11,7 +11,6 @@ use crate::{
         query_download_tracks, remove_track_download, remove_tracks_downloads, DownloadStatus,
     },
 };
-use core::panic;
 use reqwest::header::CONTENT_LENGTH;
 use sqlx::{Pool, Sqlite, SqlitePool};
 use std::collections::{HashMap, VecDeque};
@@ -63,7 +62,8 @@ impl UpdateStage {
 
 pub enum Status {
     TrackQueued { id: String },
-    TrackDownloading { track: Box<DiscographySong> },
+    // `remaining` counts every pending track, this one included
+    TrackDownloading { track: Box<DiscographySong>, remaining: u32 },
     TrackDownloaded { id: String },
     TrackDeleted { id: String },
     TrackUserDataUpdated { song_id: String, user_data: DiscographySongUserData },
@@ -101,13 +101,43 @@ pub enum Status {
 pub struct DownloadItem {
     pub name: String,
     pub progress: f32,
+    pub done: u32,
+    pub total: u32,
 }
 
 #[derive(Debug)]
 pub enum DownloadCommand {
-    Track { track: Box<DiscographySong>, playlist_id: Option<String> },
-    Tracks { tracks: Vec<DiscographySong> },
-    CoverArt { item_id: String },
+    Track {
+        track: Box<DiscographySong>,
+        playlist_id: Option<String>,
+    },
+    Tracks {
+        tracks: Vec<DiscographySong>,
+    },
+    CoverArt {
+        item_id: String,
+    },
+    AlbumCovers {
+        album_ids: Vec<String>,
+        // stop early if different artist opened
+        fetch: CoverFetch,
+    },
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct CoverFetch {
+    current: Arc<std::sync::atomic::AtomicU64>,
+    pub generation: u64,
+}
+
+impl CoverFetch {
+    pub fn next(&mut self) {
+        self.generation = self.current.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    }
+
+    pub fn cancelled(&self) -> bool {
+        self.current.load(std::sync::atomic::Ordering::Relaxed) != self.generation
+    }
 }
 
 #[derive(Debug)]
@@ -373,6 +403,19 @@ pub async fn t_database(
                                     let _ = tx.send(Status::CoverArtDownloaded { item_id: None }).await.log_dbg("status cover art downloaded");
                                 } else {
                                     let _ = tx.send(Status::CoverArtDownloaded { item_id: Some(item_id) }).await.log_dbg("status cover art downloaded");
+                                }
+                            }
+                            // only successes are reported: a failure isn't news to the player
+                            DownloadCommand::AlbumCovers { album_ids, fetch } => {
+                                let dir = crate::config::cover_dir(&client.server_id);
+                                let on_disk = tokio::task::spawn_blocking(move || crate::cover_art::covers_on_disk(&dir)).await.unwrap_or_default();
+                                for item_id in album_ids.into_iter().filter(|id| !on_disk.contains(id)) {
+                                    if fetch.cancelled() {
+                                        break;
+                                    }
+                                    if client.download_cover_art(&item_id).await.log_dbg("download album cover").is_ok() {
+                                        let _ = tx.send(Status::CoverArtDownloaded { item_id: Some(item_id) }).await.log_dbg("status album cover");
+                                    }
                                 }
                             }
                         }
@@ -1148,9 +1191,11 @@ pub async fn t_playlist_updater(
                 .fetch_optional(&*pool)
                 .await?;
         let file_path = data_dir.join(&track.album_id).join(&track.id);
-        download_fixes.push(match ds {
-            Some(DownloadStatus::Downloaded) if !file_path.exists() => Some("NotDownloaded"),
-            Some(_) if file_path.exists() => Some("Downloaded"),
+        download_fixes.push(match (ds, file_path.exists()) {
+            (Some(DownloadStatus::Downloaded), false) => Some("NotDownloaded"),
+            // already right: rewriting it would report a change on every refresh
+            (Some(DownloadStatus::Downloaded), true) => None,
+            (Some(_), true) => Some("Downloaded"),
             _ => None,
         });
     }
@@ -1293,44 +1338,6 @@ async fn offline_tracks_checker(
     Ok(())
 }
 
-// Deletes local albums for the given server that are not present in the remote list.
-// Uses a temporary table to store remote album IDs.
-//
-// Returns the number of rows affected.
-// async fn delete_missing_albums(
-//     pool: &SqlitePool,
-//     server_id: &str,
-//     remote_album_ids: &[String],
-// ) -> Result<usize, Box<dyn std::error::Error + Send + Sync>> {
-//     let mut tx = pool.begin().await?;
-//
-//     sqlx::query("CREATE TEMPORARY TABLE tmp_remote_album_ids (id TEXT PRIMARY KEY);")
-//         .execute(&mut *tx)
-//         .await?;
-//
-//     for album_id in remote_album_ids {
-//         sqlx::query("INSERT INTO tmp_remote_album_ids (id) VALUES (?);")
-//             .bind(album_id)
-//             .execute(&mut *tx)
-//             .await?;
-//     }
-//
-//     let deleted_albums: Vec<(String,)> = sqlx::query_as(
-//         "DELETE FROM albums
-//          WHERE id NOT IN (SELECT id FROM tmp_remote_album_ids)
-//          RETURNING id;",
-//     )
-//     .fetch_all(&mut *tx)
-//     .await?;
-//
-//     sqlx::query("DROP TABLE IF EXISTS tmp_remote_album_ids;")
-//         .execute(&mut *tx)
-//         .await?;
-//
-//     tx.commit().await?;
-//     Ok(deleted_albums.len())
-// }
-
 async fn track_process_queued_download(
     pool: &SqlitePool,
     tx: &Sender<Status>,
@@ -1340,18 +1347,18 @@ async fn track_process_queued_download(
 ) -> Option<tokio::task::JoinHandle<()>> {
     let mut cancel_rx = cancel_tx.subscribe();
 
+    // WHERE must match idx_tracks_download_pending exactly, this runs every second
     if let Ok(record) = sqlx::query_as::<_, (String, String, String)>(
         "
         SELECT id, album_id, track
         FROM tracks
-        WHERE download_status = 'Queued' OR download_status = 'Downloading'
+        WHERE download_status IN ('Queued', 'Downloading')
         ORDER BY
-            COALESCE(CAST(json_extract(track, '$.IndexNumber') AS INTEGER), 999999) ASC,
-            CASE download_status
-                WHEN 'Downloading' THEN 0
-                WHEN 'Queued' THEN 1
-                ELSE 2
-           END ASC
+            download_status = 'Downloading' DESC,
+            queued_at ASC,
+            album_id ASC,
+            COALESCE(CAST(json_extract(track, '$.ParentIndexNumber') AS INTEGER), 0) ASC,
+            COALESCE(CAST(json_extract(track, '$.IndexNumber') AS INTEGER), 999999) ASC
         LIMIT 1
         ",
     )
@@ -1445,7 +1452,13 @@ async fn track_download_and_update(
             .await?;
         tx_db.commit().await?;
 
-        tx.send(Status::TrackDownloading { track: Box::new(track.clone()) }).await?;
+        let remaining: u32 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM tracks WHERE download_status IN ('Queued', 'Downloading')",
+        )
+        .fetch_one(pool)
+        .await
+        .unwrap_or(1);
+        tx.send(Status::TrackDownloading { track: Box::new(track.clone()), remaining }).await?;
     }
 
     // Download a song

@@ -1,11 +1,9 @@
 use ratatui::{prelude::*, widgets::*, Frame};
 
-use crate::helpers::{
-    centered_rect_percent, find_all_subsequences, normalize_for_search, search_ranked_indices,
-    Searchable,
-};
 use crate::keyboard::{Action, ActionCategory};
+use crate::text::{find_all_subsequences, search_ranked_indices, Searchable};
 use crate::themes::theme::Theme;
+use crate::ui::centered_rect_percent;
 
 use crokey::{KeyCombination, OneToThree};
 use indexmap::IndexMap;
@@ -122,7 +120,6 @@ pub fn render_help_modal(
 
     let table_area = layout[2];
     let grouped = build_grouped(keymap);
-    let search_norm = normalize_for_search(search);
     let mut rows: Vec<Row> = vec![Row::new(["", "", ""])];
 
     if search.is_empty() {
@@ -156,7 +153,7 @@ pub fn render_help_modal(
             })
             .collect();
         for i in search_ranked_indices(&entries, search, false) {
-            rows.push(make_row(&entries[i].action, &entries[i].keys, &search_norm, theme));
+            rows.push(make_row(&entries[i].action, &entries[i].keys, search, theme));
         }
     }
 
@@ -184,7 +181,7 @@ pub fn render_help_modal(
         .column_spacing(2),
         table_area,
     );
-    crate::helpers::render_scrollbar(frame, table_area, scroll_state, theme);
+    crate::ui::render_scrollbar(frame, table_area, scroll_state, theme);
 }
 
 fn build_grouped(
@@ -209,12 +206,7 @@ fn key_combo_string(keys: &[KeyCombination]) -> String {
     }
 }
 
-fn make_row<'a>(
-    action: &Action,
-    keys: &[KeyCombination],
-    search_norm: &str,
-    theme: &Theme,
-) -> Row<'a> {
+fn make_row<'a>(action: &Action, keys: &[KeyCombination], search: &str, theme: &Theme) -> Row<'a> {
     let key_str = key_combo_string(keys);
     let key_style = if keys.is_empty() {
         Style::default().fg(theme.resolve(&theme.foreground_dim)).bold()
@@ -223,24 +215,21 @@ fn make_row<'a>(
     };
     let fg = Style::default().fg(theme.resolve(&theme.foreground));
     Row::new(vec![
-        Cell::from(underline_matches(&key_str, search_norm, key_style).alignment(Alignment::Right)),
+        Cell::from(underline_matches(&key_str, search, key_style).alignment(Alignment::Right)),
         Cell::from(
-            underline_matches(&action.to_config_string(), search_norm, fg)
-                .alignment(Alignment::Center),
+            underline_matches(&action.to_config_string(), search, fg).alignment(Alignment::Center),
         ),
-        Cell::from(
-            underline_matches(&action.description(), search_norm, fg).alignment(Alignment::Left),
-        ),
+        Cell::from(underline_matches(&action.description(), search, fg).alignment(Alignment::Left)),
     ])
 }
 
-fn underline_matches(text: &str, search_norm: &str, style: Style) -> Line<'static> {
-    if search_norm.is_empty() {
+fn underline_matches(text: &str, search: &str, style: Style) -> Line<'static> {
+    if search.is_empty() {
         return Line::from(Span::styled(text.to_string(), style));
     }
     let mut spans = Vec::new();
     let mut last = 0;
-    for (start, end) in find_all_subsequences(search_norm, text) {
+    for (start, end) in find_all_subsequences(search, text) {
         if last < start {
             spans.push(Span::styled(text[last..start].to_string(), style));
         }

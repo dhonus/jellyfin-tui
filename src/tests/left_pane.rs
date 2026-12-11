@@ -159,3 +159,23 @@ fn scroll_padding_still_applies_through_the_window() {
     assert_eq!(range.start, 990, "ten rows should stay above the cursor");
     assert_eq!(range.start + local.selected().unwrap(), 1000);
 }
+
+#[test]
+fn a_long_name_leaves_the_trail_a_fifth() {
+    let fit = |name: &str, trail: &str, width| {
+        App::ellipsize_with_trail(
+            Line::from(name.to_string()),
+            Line::from(trail.to_string()),
+            width,
+        )
+        .to_string()
+    };
+    let name = "abcdefghijklmnopqrstuvwxyz";
+    assert_eq!(fit("Syro", " - Aphex Twin", 30), "Syro - Aphex Twin");
+    // both too long: the trail is held to a fifth
+    assert_eq!(fit(name, " - 0123456789", 30), "abcdefghijklmnopqrstuvw… - 01…");
+    // a trail under a fifth stays whole
+    assert_eq!(fit(name, " - ab", 30), "abcdefghijklmnopqrstuvwx… - ab");
+    // a short name leaves the trail the rest
+    assert_eq!(fit("Syro", " - 0123456789abcdefghij", 20), "Syro - 0123456789ab…");
+}
