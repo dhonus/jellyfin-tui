@@ -417,13 +417,14 @@ pub fn render_scrollbar(
     state: &mut ratatui::widgets::ScrollbarState,
     theme: &Theme, // pass only what you need
 ) {
+    let plain = Style::default().remove_modifier(Modifier::BOLD | Modifier::ITALIC);
     let scrollbar = Scrollbar::default()
         .orientation(ScrollbarOrientation::VerticalRight)
         .symbols(ratatui::symbols::scrollbar::VERTICAL)
-        .begin_style(Style::default().fg(theme.resolve(&theme.foreground)))
-        .end_style(Style::default().fg(theme.resolve(&theme.foreground)))
-        .track_style(Style::default().fg(theme.resolve(&theme.scrollbar_track)))
-        .thumb_style(Style::default().fg(theme.resolve(&theme.scrollbar_thumb)));
+        .begin_style(plain.fg(theme.resolve(&theme.foreground)))
+        .end_style(plain.fg(theme.resolve(&theme.foreground)))
+        .track_style(plain.fg(theme.resolve(&theme.scrollbar_track)))
+        .thumb_style(plain.fg(theme.resolve(&theme.scrollbar_thumb)));
 
     frame.render_stateful_widget(
         scrollbar,
