@@ -575,16 +575,19 @@ pub async fn query_download_track(
             id,
             album_id,
             download_status,
-            track
-        ) VALUES (?, ?, ?, ?)
+            track,
+            queued_at
+        ) VALUES (?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE
-          SET download_status = excluded.download_status;
+          SET download_status = excluded.download_status,
+              queued_at = excluded.queued_at;
         "#,
     )
     .bind(&track.id)
     .bind(&track.album_id)
     .bind(DownloadStatus::Queued.to_string())
     .bind(serde_json::to_string(track)?)
+    .bind(SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64))
     .execute(pool)
     .await?;
 
@@ -640,6 +643,8 @@ pub async fn query_download_tracks(
         track.download_status = DownloadStatus::Queued;
     });
 
+    let queued_at =
+        SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
     let mut tx = pool.begin().await?;
 
     for track in tracks {
@@ -649,16 +654,19 @@ pub async fn query_download_tracks(
                 id,
                 album_id,
                 download_status,
-                track
-            ) VALUES (?, ?, ?, ?)
+                track,
+                queued_at
+            ) VALUES (?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE
-              SET download_status = excluded.download_status;
+              SET download_status = excluded.download_status,
+                  queued_at = excluded.queued_at;
             "#,
         )
         .bind(&track.id)
         .bind(&track.album_id)
         .bind(DownloadStatus::Queued.to_string())
         .bind(serde_json::to_string(&track)?)
+        .bind(queued_at)
         .execute(&mut *tx)
         .await?;
 

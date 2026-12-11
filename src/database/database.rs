@@ -1351,12 +1351,11 @@ async fn track_process_queued_download(
         FROM tracks
         WHERE download_status IN ('Queued', 'Downloading')
         ORDER BY
-            COALESCE(CAST(json_extract(track, '$.IndexNumber') AS INTEGER), 999999) ASC,
-            CASE download_status
-                WHEN 'Downloading' THEN 0
-                WHEN 'Queued' THEN 1
-                ELSE 2
-           END ASC
+            download_status = 'Downloading' DESC,
+            queued_at ASC,
+            album_id ASC,
+            COALESCE(CAST(json_extract(track, '$.ParentIndexNumber') AS INTEGER), 0) ASC,
+            COALESCE(CAST(json_extract(track, '$.IndexNumber') AS INTEGER), 999999) ASC
         LIMIT 1
         ",
     )
