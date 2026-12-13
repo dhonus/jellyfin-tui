@@ -587,7 +587,9 @@ pub async fn query_download_track(
         ) VALUES (?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE
           SET download_status = excluded.download_status,
-              queued_at = excluded.queued_at;
+              queued_at = excluded.queued_at
+          -- downloaded, queued or in flight already: leave it be (and keep its place in line)
+          WHERE tracks.download_status = 'NotDownloaded';
         "#,
     )
     .bind(&track.id)
@@ -666,7 +668,8 @@ pub async fn query_download_tracks(
             ) VALUES (?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE
               SET download_status = excluded.download_status,
-                  queued_at = excluded.queued_at;
+                  queued_at = excluded.queued_at
+              WHERE tracks.download_status = 'NotDownloaded';
             "#,
         )
         .bind(&track.id)

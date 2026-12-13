@@ -199,7 +199,6 @@ impl App {
             return whole;
         }
 
-        // built before `cover_art` is borrowed mutably below
         let block = self.pane_block(false).title(self.pane_title("Artwork", false));
         let chunk_area = block.inner(outer_area);
         let resize =
@@ -250,7 +249,6 @@ impl App {
         );
 
         // no header: a number beside an artist can only be its album count, and the word
-        // costs more width than the figures
         let count_width = if self.artist_album_count {
             artists.iter().map(|a| helpers::figure_width(a.album_count)).max().unwrap_or(0)
         } else {
@@ -339,6 +337,13 @@ impl App {
             .row_highlight_style(artist_highlight_style);
 
         frame.render_stateful_widget(list, left[0], &mut view_state);
+        self.hit_list(
+            left[0],
+            crate::mouse::Target::Pane(ActiveSection::List),
+            0,
+            self.state.selected_artist.offset(),
+            items_len,
+        );
 
         ui::render_scrollbar(frame, left[0], &mut self.state.artists_scroll_state, &self.theme);
 
@@ -503,6 +508,14 @@ impl App {
         }
 
         frame.render_stateful_widget(list, left[0], &mut view_state);
+        let offset = self.state.selected_album.offset();
+        self.hit_list(
+            left[0],
+            crate::mouse::Target::Pane(ActiveSection::List),
+            group_view as u16,
+            offset,
+            items_len,
+        );
 
         ui::render_scrollbar(frame, left[0], &mut self.state.albums_scroll_state, &self.theme);
 
@@ -600,6 +613,9 @@ impl App {
                 ui::render_scrollbar(frame, right[0], &mut lyrics_scroll_state, &self.theme);
             }
         }
+        if show_panel && has_lyrics {
+            self.hit_list(right[0], crate::mouse::Target::Pane(ActiveSection::Lyrics), 0, 0, 0);
+        }
         self.render_library_queue(frame, right[1]);
         self.render_download_bar(frame, right[2]);
     }
@@ -613,6 +629,9 @@ impl App {
 
         let current = self.state.current_playback_state.current_index;
         let auto_scroll = self.state.active_section != ActiveSection::Queue;
+        if auto_scroll && !self.state.selected_queue_item_manual_override {
+            self.state.selected_queue_item.select(Some(current));
+        }
 
         let offset = if !auto_scroll {
             // ratatui only sees a slice now, so it can't follow the cursor for us
@@ -764,6 +783,7 @@ impl App {
                 .map(|s| s - start),
         );
         frame.render_stateful_widget(list, area, &mut view_state);
+        self.hit_list(area, crate::mouse::Target::Pane(ActiveSection::Queue), 0, start, total);
 
         let position = if auto_scroll {
             current
@@ -1291,6 +1311,13 @@ impl App {
 
         frame.render_widget(Clear, center[0]);
         frame.render_stateful_widget(table, center[0], &mut view_state);
+        self.hit_list(
+            center[0],
+            crate::mouse::Target::Pane(ActiveSection::Tracks),
+            1,
+            self.state.selected_track.offset(),
+            rows.len(),
+        );
 
         Self::render_rule_gaps(
             frame,
@@ -1575,6 +1602,14 @@ impl App {
 
         frame.render_widget(Clear, center[0]);
         frame.render_stateful_widget(table, center[0], &mut view_state);
+        let offset = self.state.selected_album_track.offset();
+        self.hit_list(
+            center[0],
+            crate::mouse::Target::Pane(ActiveSection::Tracks),
+            1,
+            offset,
+            items_len,
+        );
     }
 
     pub(crate) fn track_select_instructions<'a>(&self, pane: SelectPane) -> Line<'a> {
@@ -1988,6 +2023,8 @@ impl App {
         .split(area);
 
         frame.render_widget(Paragraph::new(glyph.fg(fg)), columns[0]);
+        self.hit(columns[0], crate::mouse::Target::PlayPause);
+        self.hit(columns[4], crate::mouse::Target::Seek);
         frame.render_widget(Paragraph::new(percent.fg(fg)).right_aligned(), columns[2]);
         frame.render_widget(Paragraph::new(clock).right_aligned(), columns[6]);
         let bar_area = columns[4];

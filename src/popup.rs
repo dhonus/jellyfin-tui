@@ -1532,6 +1532,18 @@ impl crate::tui::App {
             Action::JumpFirst => {
                 self.select_popup_row(0, true);
             }
+            Action::Jump(lines) => {
+                let options = &self.popup.displayed_options;
+                let selected = self.popup.selected.selected().unwrap_or(0);
+                let row = selected.saturating_add_signed(*lines as isize).min(options.len());
+
+                let forward = *lines > 0;
+                if let Some(row) = selectable_row(options, row, forward)
+                    .or_else(|| selectable_row(options, row, !forward))
+                {
+                    self.popup.selected.select(Some(row));
+                }
+            }
             Action::JumpLast => {
                 self.select_popup_row(usize::MAX, false);
             }
@@ -3341,6 +3353,8 @@ impl crate::tui::App {
             frame.render_widget(Clear, popup_area); // clears the background
 
             frame.render_stateful_widget(list, popup_area, &mut self.popup.selected);
+            let (offset, len) = (self.popup.selected.offset(), self.popup.displayed_options.len());
+            self.hit_list(popup_area, crate::mouse::Target::Popup, 0, offset, len);
             if scrolls {
                 let mut scroll = ScrollbarState::new(self.popup.displayed_options.len())
                     .position(self.popup.selected.selected().unwrap_or(0));

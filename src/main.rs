@@ -11,6 +11,7 @@ mod help;
 mod helpers;
 mod keyboard;
 mod library;
+mod mouse;
 mod mpris;
 mod mpv;
 mod player;
@@ -42,7 +43,8 @@ use crossterm::{
 };
 // keyboard enhancement flags are used to allow for certain normally blocked key combinations... e.g. ctrl+enter...
 use crossterm::event::{
-    KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
+    DisableMouseCapture, EnableMouseCapture, KeyboardEnhancementFlags, PopKeyboardEnhancementFlags,
+    PushKeyboardEnhancementFlags,
 };
 use libmpv2::{MPV_CLIENT_API_MAJOR, MPV_CLIENT_API_MINOR, MPV_CLIENT_API_VERSION};
 use ratatui::prelude::{CrosstermBackend, Terminal};
@@ -112,7 +114,7 @@ async fn main() {
         panicked_clone.store(true, Ordering::SeqCst);
         let _ = disable_raw_mode();
         let _ = execute!(stdout(), PopKeyboardEnhancementFlags);
-        let _ = execute!(stdout(), LeaveAlternateScreen);
+        let _ = execute!(stdout(), DisableMouseCapture, LeaveAlternateScreen);
         let bt = Backtrace::force_capture();
         log::error!("Panic occurred: {}", info);
         log::error!("Backtrace:\n{}", bt);
@@ -153,6 +155,9 @@ async fn main() {
 
     enable_raw_mode().unwrap();
     execute!(stdout(), EnterAlternateScreen).unwrap();
+    if app.mouse.enabled {
+        let _ = execute!(stdout(), EnableMouseCapture);
+    }
 
     let _ = execute!(
         stdout(),
@@ -182,6 +187,10 @@ async fn main() {
         if app.exit || panicked.load(Ordering::SeqCst) {
             let _ = disable_raw_mode();
             let _ = execute!(stdout(), PopKeyboardEnhancementFlags);
+            if app.mouse.enabled {
+                mouse::set_pointer(false);
+                let _ = execute!(stdout(), DisableMouseCapture);
+            }
             let _ = execute!(stdout(), LeaveAlternateScreen);
             break;
         }

@@ -135,6 +135,14 @@ impl App {
             .row_highlight_style(playlist_highlight_style);
 
         frame.render_stateful_widget(list, left[0], &mut view_state);
+        let offset = self.state.selected_playlist.offset();
+        self.hit_list(
+            left[0],
+            crate::mouse::Target::Pane(ActiveSection::List),
+            0,
+            offset,
+            items_len,
+        );
 
         ui::render_scrollbar(frame, left[0], &mut self.state.playlists_scroll_state, &self.theme);
 
@@ -350,6 +358,14 @@ impl App {
                 );
             frame.render_widget(Clear, center[0]);
             frame.render_stateful_widget(table, center[0], &mut view_state);
+            let offset = self.state.selected_playlist_track.offset();
+            self.hit_list(
+                center[0],
+                crate::mouse::Target::Pane(ActiveSection::Tracks),
+                1,
+                offset,
+                items_len,
+            );
         }
 
         if self.locally_searching {
