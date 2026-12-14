@@ -2996,17 +2996,62 @@ impl crate::tui::App {
 
         let artist_id = artist.id.clone();
         let track_id = song.id.clone();
-        // open this artist if not yet open
+        self.open_artist(&artist_id).await;
+        self.land_on_track(&track_id);
+        self.close_popup();
+        Some(())
+    }
+
+    pub(crate) async fn open_artist(&mut self, artist_id: &str) {
         if artist_id != self.state.current_artist.id {
             let index = self.artists.iter().position(|a| a.id == artist_id).unwrap_or(0);
             self.select_by_index(Selectable::Artist, index);
-            self.discography(&artist_id).await;
+            self.discography(artist_id).await;
         }
         self.state.active_tab = ActiveTab::Library;
-        self.land_on_track(&track_id);
-        self.close_popup();
         self.state.active_section = ActiveSection::Tracks;
-        Some(())
+    }
+
+    pub(crate) async fn open_playing_artist(&mut self, index: usize) {
+        let Some(song) = self.state.queue.get(self.state.current_playback_state.current_index)
+        else {
+            return;
+        };
+        let Some(name) = song.artists.get(index) else { return };
+        let id = song
+            .album_artists
+            .iter()
+            .find(|a| &a.name == name)
+            .and_then(|a| self.artists.iter().find(|b| b.id == a.id))
+            .or_else(|| self.artists.iter().find(|a| &a.name == name))
+            .map(|a| a.id.clone());
+        let Some(id) = id else { return };
+        let opened = id != self.state.current_artist.id;
+        self.open_artist(&id).await;
+        if opened {
+            self.select_by_index(Selectable::Track, 0);
+        }
+    }
+
+    pub(crate) async fn open_playing_album(&mut self) {
+        let Some(song) = self.state.queue.get(self.state.current_playback_state.current_index)
+        else {
+            return;
+        };
+        let album_id = song.album_id.clone();
+        let id = song
+            .album_artists
+            .first()
+            .and_then(|item| {
+                self.artists
+                    .iter()
+                    .find(|a| a.id == item.id)
+                    .or_else(|| self.artists.iter().find(|a| a.name == item.name))
+            })
+            .map(|a| a.id.clone());
+        let Some(id) = id else { return };
+        self.open_artist(&id).await;
+        self.reveal_album(&album_id);
     }
 
     /// The track that is playing, wherever the cursor happens to be.

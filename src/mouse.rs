@@ -9,11 +9,11 @@ use crossterm::event::{
 use crossterm::execute;
 use ratatui::layout::{Margin, Position, Rect};
 
-use crate::keyboard::{Action, ActiveSection, SearchSection, Selectable};
+use crate::keyboard::{Action, ActiveSection, ActiveTab, SearchSection, Selectable};
 use crate::tui::App;
 
 const DOUBLE_CLICK: Duration = Duration::from_millis(400);
-const WHEEL_STEP: usize = 3;
+const WHEEL_BURST: Duration = Duration::from_millis(60);
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Target {
@@ -25,6 +25,10 @@ pub enum Target {
     Seek,
     PlayPause,
     Volume,
+    PlayerTitle,
+    PlayerArtist(u8),
+    PlayerAlbum,
+    FacetBack, // "Back to years" etc
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -41,7 +45,8 @@ pub struct MouseState {
     pub enabled: bool,
     hits: RefCell<Vec<Hit>>,
     last_click: Option<(Instant, Target, usize)>,
-    pointer: bool, // cursor:pointer
+    wheel: Option<(Instant, bool, usize)>, // last event, direction, streak
+    pointer: bool,                         // cursor:pointer
 }
 
 /// Sets the mouse cursor shape (OSC 22). Terminals without support ignore it.
@@ -146,6 +151,9 @@ impl App {
                 if let Some(hit) = hit {
                     self.click(hit, row, button, pos.x).await;
                 }
+                if self.state.active_tab != ActiveTab::Search {
+                    self.searching = false;
+                }
                 return;
             }
             _ => return,
@@ -159,14 +167,21 @@ impl App {
         let Some(hit) = hit else { return };
         match hit.target {
             Target::Volume => self.volume_delta(if up { 5 } else { -5 }).await,
-            Target::Tab(_) | Target::SearchBar | Target::Seek | Target::PlayPause => {}
+            Target::Tab(_)
+            | Target::SearchBar
+            | Target::Seek
+            | Target::PlayPause
+            | Target::PlayerTitle
+            | Target::PlayerArtist(_)
+            | Target::PlayerAlbum
+            | Target::FacetBack => {}
             target => {
                 if self.state.active_section != ActiveSection::Popup {
                     self.focus(target);
                 } else if target != Target::Popup {
                     return;
                 }
-                for _ in 0..WHEEL_STEP {
+                for _ in 0..self.wheel_step(up) {
                     self.route_action(&action).await;
                 }
             }
@@ -195,6 +210,17 @@ impl App {
             Target::PlayPause => return self.play_pause().await,
             Target::Volume => return,
             Target::Seek => return self.click_to_seek(hit.area, column).await,
+            Target::PlayerTitle => {
+                self.locate_now_playing().await;
+                return;
+            }
+            Target::PlayerArtist(i) => return self.open_playing_artist(i as usize).await,
+            Target::PlayerAlbum => return self.open_playing_album().await,
+            Target::FacetBack => {
+                self.focus(Target::Pane(ActiveSection::List));
+                self.close_album_group();
+                return;
+            }
             target => self.focus(target),
         }
 
@@ -224,6 +250,20 @@ impl App {
                 self.route_action(&Action::Popup).await
             }
             _ => {}
+        }
+    }
+
+    fn wheel_step(&mut self, up: bool) -> usize {
+        let now = Instant::now();
+        let streak = match self.mouse.wheel {
+            Some((at, dir, n)) if dir == up && now.duration_since(at) < WHEEL_BURST => n + 1,
+            _ => 0,
+        };
+        self.mouse.wheel = Some((now, up, streak));
+        match streak {
+            0..=4 => 1,
+            5..=11 => 2,
+            _ => 3,
         }
     }
 

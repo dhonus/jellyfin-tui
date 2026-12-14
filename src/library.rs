@@ -469,22 +469,22 @@ impl App {
         }
 
         let count = if searching { items_len } else { self.albums.len() };
+        let mut back_width = 0;
         let mut album_block = album_block
             .title_alignment(Alignment::Right)
             .title_top(title.left_aligned())
             .title_top(self.pane_count(count, self.album_pane_noun(), focused).right_aligned())
             .title_position(TitlePosition::Bottom);
         if let Some(facet) = &self.state.album_facet {
-            album_block = album_block.title_bottom(
-                Line::from(vec![
-                    format!(" Back to {} ", facet.view().name().to_lowercase())
-                        .fg(self.theme.resolve(&self.theme.section_title)),
-                    format!("{} ", self.key_hint(&Action::Cancel, "<Esc>"))
-                        .fg(self.theme.primary_color)
-                        .bold(),
-                ])
-                .centered(),
-            );
+            let back = Line::from(vec![
+                format!(" Back to {} ", facet.view().name().to_lowercase())
+                    .fg(self.theme.resolve(&self.theme.section_title)),
+                format!("{} ", self.key_hint(&Action::Cancel, "<Esc>"))
+                    .fg(self.theme.primary_color)
+                    .bold(),
+            ]);
+            back_width = back.width();
+            album_block = album_block.title_bottom(back.centered());
         }
 
         let mut widths = vec![Constraint::Percentage(100)];
@@ -516,6 +516,15 @@ impl App {
             offset,
             items_len,
         );
+        if back_width > 0 {
+            // centred between the corners, as ratatui places it
+            let area = left[0];
+            let inner = area.width.saturating_sub(2) as usize;
+            let start = 1 + inner.saturating_sub(back_width) / 2;
+            let row =
+                Rect::new(area.x, area.bottom().saturating_sub(1), area.width.saturating_sub(1), 1);
+            self.hit_span(row, start, back_width, crate::mouse::Target::FacetBack);
+        }
 
         ui::render_scrollbar(frame, left[0], &mut self.state.albums_scroll_state, &self.theme);
 
@@ -1802,6 +1811,8 @@ impl App {
             },
             song.name.as_str().fg(self.theme.resolve(&self.theme.foreground)).bold(),
         ];
+        let title_width: usize = title.iter().map(Span::width).sum();
+        let album_width = Span::raw(song.album.as_str()).width();
         let mut album = vec![song.album.as_str().fg(dim)];
         if song.production_year > 0 {
             album.push(format!(" {} {}", self.symbols.dot, song.production_year).fg(dim));
@@ -1811,9 +1822,16 @@ impl App {
             song.artists.join(", ").fg(self.theme.resolve(&self.theme.foreground)),
         ]);
 
+        self.hit_span(title_row, 0, title_width, crate::mouse::Target::PlayerTitle);
         if !album_own_row {
             title.push(" — ".fg(dim));
             title.append(&mut album);
+            self.hit_span(
+                title_row,
+                title_width + 3,
+                album_width,
+                crate::mouse::Target::PlayerAlbum,
+            );
         }
         frame.render_widget(
             Paragraph::new(Self::ellipsize(Line::from(title).into(), width)),
@@ -1849,6 +1867,12 @@ impl App {
             )),
             line[0],
         );
+        if album_own_row {
+            self.hit_artists(artists_row, &song.artists);
+            self.hit_span(line[0], 0, album_width, crate::mouse::Target::PlayerAlbum);
+        } else {
+            self.hit_artists(line[0], &song.artists);
+        }
         frame.render_widget(
             Paragraph::new(Self::ellipsize(metadata.into(), metadata_width)).right_aligned(),
             line[1],
@@ -1919,9 +1943,17 @@ impl App {
                 Span::default()
             },
             song.name.as_str().fg(self.theme.resolve(&self.theme.foreground)).bold(),
-            " — ".fg(dim),
-            song.album.as_str().fg(dim),
         ];
+        let title_width: usize = title.iter().map(Span::width).sum();
+        self.hit_span(title_row, 0, title_width, crate::mouse::Target::PlayerTitle);
+        self.hit_span(
+            title_row,
+            title_width + 3,
+            Span::raw(song.album.as_str()).width(),
+            crate::mouse::Target::PlayerAlbum,
+        );
+        self.hit_artists(artists_row, &song.artists);
+        title.extend([" — ".fg(dim), song.album.as_str().fg(dim)]);
         if song.production_year > 0 {
             title.push(format!(" {} {}", self.symbols.dot, song.production_year).fg(dim));
         }
@@ -1943,6 +1975,25 @@ impl App {
             Paragraph::new(Self::ellipsize(metadata.into(), width)).centered(),
             metadata_row,
         );
+    }
+
+    /// Click target over `width` cells from `start` in a one-line `row`, clipped to it
+    fn hit_span(&self, row: Rect, start: usize, width: usize, target: crate::mouse::Target) {
+        let x = row.x as usize + start;
+        let end = (x + width).min(row.right() as usize);
+        if x < end {
+            self.hit(Rect::new(x as u16, row.y, (end - x) as u16, 1), target);
+        }
+    }
+
+    /// One target per name of a `{separator} a, b, c` artists line
+    fn hit_artists(&self, row: Rect, artists: &[String]) {
+        let mut x = Span::raw(format!("{} ", self.symbols.separator)).width();
+        for (i, name) in artists.iter().enumerate().take(u8::MAX as usize) {
+            let width = Span::raw(name.as_str()).width();
+            self.hit_span(row, x, width, crate::mouse::Target::PlayerArtist(i as u8));
+            x += width + 2;
+        }
     }
 
     fn nothing_playing(&self) -> bool {
