@@ -50,6 +50,13 @@ impl AlbumCovers {
         self.covers.clear();
     }
 
+    /// Fit every cover again, which uploads it again, keeping the decoded sources.
+    pub(crate) fn refit(&mut self) {
+        for cover in self.covers.values_mut().flatten() {
+            cover.fitted = None;
+        }
+    }
+
     /// The cover fitted exactly to `cells` and cut to its `shown` rows, once loaded. The first
     /// ask starts the load, at `edge` pixels.
     pub(crate) fn get(
@@ -376,9 +383,7 @@ impl App {
     pub async fn refresh_cover_art(&mut self) {
         // A new client needs Kitty images retransmitted even if the size hasn't changed.
         if self.picker.as_ref().is_some_and(|p| p.protocol_type() == ProtocolType::Kitty) {
-            for cover in self.album_covers.covers.values_mut().flatten() {
-                cover.fitted = None;
-            }
+            self.album_covers.refit();
         }
         if self.cover_art_source.is_none() {
             if let Ok(reader) = image::ImageReader::open(&self.cover_art_path) {

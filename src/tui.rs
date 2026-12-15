@@ -281,6 +281,7 @@ pub struct App {
     pub border_type: BorderType,
     /// Round the corners of cover art.
     pub(crate) rounded_art: bool,
+    overlay_was_up: bool,
 
     pub original_artists: Vec<Artist>,     // all artists
     pub original_albums: Vec<Album>,       // all albums
@@ -584,6 +585,7 @@ impl App {
             auto_color: false,
             border_type: BorderType::default(),
             rounded_art: true,
+            overlay_was_up: false,
 
             original_artists,
             original_albums,
@@ -2157,6 +2159,16 @@ impl App {
     /// This is the main render function for rataui. It's called every frame.
     pub fn render_frame(&mut self, frame: &mut Frame) {
         self.mouse.clear();
+        // kitty uploads once, in the image's first cell, which a popup or help drawn over it eats
+        let overlay_up = self.state.active_section == ActiveSection::Popup || self.show_help;
+        if self.overlay_was_up
+            && !overlay_up
+            && self.picker.as_ref().is_some_and(|p| p.protocol_type() == ProtocolType::Kitty)
+        {
+            self.cover_art_fitted = None;
+            self.album_covers.refit();
+        }
+        self.overlay_was_up = overlay_up;
         if let Some(background) = self.theme.resolve_opt(&self.theme.background) {
             let background_block = Block::default().style(Style::default().bg(background));
             frame.render_widget(background_block, frame.area());

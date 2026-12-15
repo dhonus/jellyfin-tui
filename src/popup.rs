@@ -10,7 +10,7 @@ use crate::client::{Album, DiscographySong, LibraryView};
 use crate::database::database::{
     Command, CreateCommand, DeleteCommand, RenameCommand, UpdateCommand,
 };
-use crate::database::extension::set_selected_libraries;
+use crate::database::extension::{playlists_holding, set_selected_libraries};
 use crate::helpers::{
     iso8601_now, playlist_track_key, selected_playlist_media_ids, AlbumCollapseMode, LogErr,
     PlayerLayout, State, Symbols,
@@ -19,6 +19,7 @@ use crate::keyboard::{Action, Selectable};
 use crate::select::SelectPane;
 use crate::text::{find_all_subsequences, search_ranked_indices, search_ranked_refs, Searchable};
 use crate::themes::theme::Theme;
+use crate::ui::Mark;
 use crate::{
     client::{Artist, Playlist, ScheduledTask},
     keyboard::{ActiveSection, ActiveTab},
@@ -27,7 +28,7 @@ use crate::{
 use chrono::Datelike;
 use crossterm::{clipboard::CopyToClipboard, execute};
 use ratatui::style::Color;
-use ratatui::text::Line;
+use ratatui::text::{Line, Span};
 use ratatui::{
     layout::{Constraint, Flex, Layout, Rect},
     prelude::Text,
@@ -36,6 +37,7 @@ use ratatui::{
     Frame,
 };
 use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
 use url::form_urlencoded;
 
 // the grid size to snap to at a given magnitude: 1min steps below 10, 5min steps
@@ -179,6 +181,7 @@ pub enum PopupMenu {
         track_name: String,
         track_id: String,
         playlists: Vec<Playlist>,
+        held: HashMap<String, bool>, // playlist id -> holds all of the tracks, else some
     },
     TrackAlbumOrder {
         sort: Sort,
@@ -190,15 +193,11 @@ pub enum PopupMenu {
         track: DiscographySong,
         transcoding: bool,
     },
-    PlaylistTrackAddToPlaylist {
-        track_name: String,
-        track_id: String,
-        playlists: Vec<Playlist>,
-    },
     // Playlist picker for adding every track marked in select mode (Library / Albums panes)
     TracksAddToPlaylist {
         track_ids: Vec<String>,
         playlists: Vec<Playlist>,
+        held: HashMap<String, bool>,
     },
     // Confirmation for removing one or many tracks from a playlist; also used when
     // removing a selection marked with select mode (`v`)
@@ -383,6 +382,8 @@ pub struct PopupAction {
     id: String,
     style: Style,
     flags: Flags,
+    mark: &'static str,
+    trail: String,
 }
 
 impl Searchable for PopupAction {
@@ -422,7 +423,7 @@ impl PopupAction {
         let label = label.into();
         // this better be unique :)
         let id = format!("{}-{:?}", label, action);
-        Self { label, action, id, style: Style::default(), flags }
+        Self { label, action, id, style: Style::default(), flags, mark: "", trail: String::new() }
     }
 
     /// Whether this entry carries `flag`.
@@ -433,6 +434,13 @@ impl PopupAction {
     /// Only a handful of entries colour themselves, so this stays a builder.
     fn style(mut self, style: Style) -> Self {
         self.style = style;
+        self
+    }
+
+    /// Right-edge columns: `mark` in the accent colour, then `trail` dimmed and right-aligned.
+    fn trail(mut self, mark: &'static str, trail: String) -> Self {
+        self.mark = mark;
+        self.trail = trail;
         self
     }
 }
@@ -597,7 +605,6 @@ impl PopupMenu {
             PopupMenu::TrackAlbumOrder { .. } => "Album order".to_string(),
             // ---------- Playlist tracks ---------- //
             PopupMenu::PlaylistTracksRoot { track, .. } => track.name.to_string(),
-            PopupMenu::PlaylistTrackAddToPlaylist { track_name, .. } => track_name.to_string(),
             PopupMenu::TracksAddToPlaylist { track_ids, .. } => {
                 format!("{} selected tracks", track_ids.len())
             }
@@ -1131,26 +1138,33 @@ impl PopupMenu {
                 PopupAction::new("Remove from this playlist", PopupCommand::Delete, ONLINE | MULTI)
                     .style(Style::default().fg(style::Color::Red)),
             ],
-            PopupMenu::TrackAddToPlaylist { playlists, .. }
-            | PopupMenu::PlaylistTrackAddToPlaylist { playlists, .. }
-            | PopupMenu::TracksAddToPlaylist { playlists, .. } => {
+            PopupMenu::TrackAddToPlaylist { playlists, held, .. }
+            | PopupMenu::TracksAddToPlaylist { playlists, held, .. } => {
                 let mut actions =
                     vec![PopupAction::new("New playlist", PopupCommand::Create, ONLINE)];
                 for playlist in playlists {
-                    actions.push(PopupAction::new(
-                        format!(
-                            "{}{} ({})",
-                            if playlist.user_data.is_favorite {
-                                format!("{} ", symbols.favorite)
-                            } else {
-                                String::new()
-                            },
-                            playlist.name,
-                            playlist.child_count
-                        ),
-                        PopupCommand::AddToPlaylist { playlist_id: playlist.id.clone() },
-                        ONLINE,
-                    ));
+                    let favorite = if playlist.user_data.is_favorite {
+                        format!("{} ", symbols.favorite)
+                    } else {
+                        String::new()
+                    };
+                    let mark = match held.get(&playlist.id) {
+                        Some(true) => Mark::Selected,
+                        Some(false) => Mark::Partial,
+                        None => Mark::None,
+                    };
+                    let count = match playlist.child_count {
+                        0 => String::new(),
+                        n => n.to_string(),
+                    };
+                    actions.push(
+                        PopupAction::new(
+                            format!("{}{}", favorite, playlist.name),
+                            PopupCommand::AddToPlaylist { playlist_id: playlist.id.clone() },
+                            ONLINE,
+                        )
+                        .trail(mark.symbol(), count),
+                    );
                 }
                 actions
             }
@@ -1719,12 +1733,7 @@ impl crate::tui::App {
                     self.locate_queue_track(selected).await?;
                 }
                 PopupCommand::AddToPlaylist { .. } => {
-                    self.popup.current_menu = Some(PopupMenu::TrackAddToPlaylist {
-                        track_name,
-                        track_id,
-                        playlists: self.playlists.clone(),
-                    });
-                    self.popup.selected.select_first();
+                    self.open_add_to_playlist(vec![track_id], Some(track_name)).await;
                 }
                 _ => self.close_popup(),
             },
@@ -2096,20 +2105,15 @@ impl crate::tui::App {
                 PopupCommand::AddToPlaylist { .. } => {
                     // the whole selection if there is one, else this row
                     if let Some(track_ids) = self.selected_track_ids() {
-                        self.open_add_to_playlist(track_ids);
+                        self.open_add_to_playlist(track_ids, None).await;
                     } else if let Some(album_id) = track.header_album_id() {
                         let track_ids = crate::discography::album_tracks(&self.tracks, album_id)
                             .into_iter()
                             .map(|t| t.id.clone())
                             .collect();
-                        self.open_add_to_playlist(track_ids);
+                        self.open_add_to_playlist(track_ids, None).await;
                     } else {
-                        self.popup.current_menu = Some(PopupMenu::TrackAddToPlaylist {
-                            track_name: track.name,
-                            track_id: track.id,
-                            playlists: self.playlists.clone(),
-                        });
-                        self.popup.selected.select_first();
+                        self.open_add_to_playlist(vec![track.id], Some(track.name)).await;
                     }
                 }
                 PopupCommand::InstantMix => {
@@ -2399,14 +2403,10 @@ impl crate::tui::App {
                 PopupCommand::AddToPlaylist { .. } => {
                     // the whole selection if there is one, else this row
                     if let Some(track_ids) = self.selected_track_ids() {
-                        self.open_add_to_playlist(track_ids);
+                        self.open_add_to_playlist(track_ids, None).await;
                     } else {
-                        self.popup.current_menu = Some(PopupMenu::TrackAddToPlaylist {
-                            track_name: track.name.clone(),
-                            track_id: track.id.clone(),
-                            playlists: self.playlists.clone(),
-                        });
-                        self.popup.selected.select_first();
+                        self.open_add_to_playlist(vec![track.id.clone()], Some(track.name.clone()))
+                            .await;
                     }
                 }
                 PopupCommand::Dislike => {
@@ -2496,19 +2496,12 @@ impl crate::tui::App {
                         // honour a select-mode selection, the same way Delete does below
                         let selected =
                             selected_playlist_media_ids(&self.playlist_tracks, &self.select);
-                        self.popup.current_menu = if selected.len() > 1 {
-                            Some(PopupMenu::TracksAddToPlaylist {
-                                track_ids: selected,
-                                playlists: self.playlists.clone(),
-                            })
+                        if selected.len() > 1 {
+                            self.open_add_to_playlist(selected, None).await;
                         } else {
-                            Some(PopupMenu::PlaylistTrackAddToPlaylist {
-                                track_name: track.name.clone(),
-                                track_id: track.id.clone(),
-                                playlists: self.playlists.clone(),
-                            })
-                        };
-                        self.popup.selected.select_first();
+                            let (id, name) = (track.id.clone(), track.name.clone());
+                            self.open_add_to_playlist(vec![id], Some(name)).await;
+                        }
                     }
                     PopupCommand::Dislike => {
                         let _ = self
@@ -3012,10 +3005,25 @@ impl crate::tui::App {
         self.locate_queue_track(self.state.current_playback_state.current_index).await
     }
 
-    /// Open the playlist picker for `track_ids`.
-    fn open_add_to_playlist(&mut self, track_ids: Vec<String>) {
-        self.popup.current_menu =
-            Some(PopupMenu::TracksAddToPlaylist { track_ids, playlists: self.playlists.clone() });
+    /// Open the playlist picker for `track_ids`, titled by `name` when it's one track.
+    async fn open_add_to_playlist(&mut self, track_ids: Vec<String>, name: Option<String>) {
+        let unique = track_ids.iter().collect::<HashSet<_>>().len();
+        let held = playlists_holding(&self.db.pool, &track_ids)
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(id, n)| (id, n >= unique))
+            .collect();
+        let playlists = self.playlists.clone();
+        self.popup.current_menu = Some(match name {
+            Some(track_name) if track_ids.len() == 1 => PopupMenu::TrackAddToPlaylist {
+                track_name,
+                track_id: track_ids[0].clone(),
+                playlists,
+                held,
+            },
+            _ => PopupMenu::TracksAddToPlaylist { track_ids, playlists, held },
+        });
         self.popup.selected.select_first();
     }
 
@@ -3034,8 +3042,7 @@ impl crate::tui::App {
         menu: &PopupMenu,
     ) -> bool {
         match menu {
-            PopupMenu::TrackAddToPlaylist { track_id, playlists, .. }
-            | PopupMenu::PlaylistTrackAddToPlaylist { track_id, playlists, .. } => {
+            PopupMenu::TrackAddToPlaylist { track_id, playlists, .. } => {
                 match action {
                     PopupCommand::AddToPlaylist { playlist_id } => {
                         let track_ids = vec![track_id.clone()];
@@ -3345,9 +3352,16 @@ impl crate::tui::App {
             let cursor_width = Line::from(cursor.as_str()).width();
             let search_width =
                 "Searching: ".len() + Line::from(self.popup_search_term.as_str()).width();
+            let mark_col = options.iter().map(|o| Line::from(o.mark).width()).max().unwrap_or(0);
+            let trail_col =
+                options.iter().map(|o| Line::from(o.trail.as_str()).width()).max().unwrap_or(0);
+            let gap = usize::from(mark_col > 0 && trail_col > 0);
+            let tail = mark_col + gap + trail_col;
+            // a space before the columns and one after
+            let tail = if tail > 0 { tail + 2 } else { 0 };
             let content = options
                 .iter()
-                .map(|o| Line::from(o.label.as_str()).width() + cursor_width)
+                .map(|o| Line::from(o.label.as_str()).width() + cursor_width + tail)
                 .chain([Line::from(title.as_str()).width() + 2, search_width])
                 .max()
                 .unwrap_or(0) as u16;
@@ -3388,7 +3402,27 @@ impl crate::tui::App {
                     for span in crate::ui::highlight_matches(&action.label, &matches, style) {
                         item.push_span(span);
                     }
-                    let row = ListItem::new(Self::ellipsize(item, label_width));
+                    let name_width = label_width.saturating_sub(tail);
+                    let mut item = Self::ellipsize(item, name_width);
+                    if !action.mark.is_empty() || !action.trail.is_empty() {
+                        let pad = |text: &str, col: usize| {
+                            " ".repeat(col.saturating_sub(Line::from(text).width()))
+                        };
+                        let fill = name_width.saturating_sub(item.width()) + 1;
+                        item.push_span(Span::raw(" ".repeat(fill)));
+                        item.push_span(Span::raw(pad(action.mark, mark_col)));
+                        item.push_span(Span::styled(
+                            action.mark,
+                            Style::default().fg(self.theme.primary_color).bold(),
+                        ));
+                        item.push_span(Span::raw(" ".repeat(gap)));
+                        item.push_span(Span::raw(pad(&action.trail, trail_col)));
+                        item.push_span(Span::styled(
+                            action.trail.clone(),
+                            Style::default().fg(self.theme.resolve(&self.theme.foreground_dim)),
+                        ));
+                    }
+                    let row = ListItem::new(item);
                     match self.theme.resolve_opt(&self.theme.album_header_background) {
                         Some(bg) if action.has(HEADING) => row.style(Style::default().bg(bg)),
                         _ => row,
