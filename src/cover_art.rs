@@ -237,7 +237,7 @@ pub(crate) fn covers_on_disk(dir: &std::path::Path) -> HashSet<String> {
 }
 
 impl App {
-    /// Set `picker` from the config and theme. The terminal is queried once at startup, art on
+    /// Set `picker` from the config and theme. Auto-detection runs once at startup, art on
     /// or off: after that crossterm is reading stdin, and a query's replies would land in the
     /// event stream and on screen.
     pub(crate) fn sync_picker(&mut self) {
@@ -296,6 +296,12 @@ impl App {
             return None;
         }
         Some((size.width / size.columns, size.height / size.rows))
+    }
+
+    /// Use the kernel's cell size without querying the terminal on stdin.
+    #[allow(deprecated)]
+    pub(crate) fn window_picker() -> Option<Picker> {
+        Self::window_cell_size().map(|cell| Picker::from_fontsize(cell.into()))
     }
 
     /// Follow a font size change (zoom) without querying the terminal: the cell size comes from

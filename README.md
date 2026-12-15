@@ -160,6 +160,8 @@ servers:
 
 # Show album cover image
 art: true
+# Override startup detection (auto, kitty, sixel, iterm2, halfblocks).
+art_protocol: auto
 # Save and restore the state of the player (queue, volume, etc.)
 persist: true
 # Grab the primary color from the cover image (false => uses the current theme's `accent` instead)
