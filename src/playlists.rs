@@ -5,7 +5,9 @@ The playlists tab is rendered here.
 
 use crate::client::{DiscographySong, Playlist};
 use crate::database::database::{Command, MembershipCommand, UpdateCommand};
-use crate::helpers::{playlist_add_diff, playlist_track_key, summarize_names, LogErr};
+use crate::helpers::{
+    playlist_add_diff, playlist_track_key, summarize_names, LogErr, PlayerLayout,
+};
 use crate::keyboard::*;
 use crate::select::SelectPane;
 use crate::tui::App;
@@ -20,9 +22,8 @@ impl App {
         let show_lyrics_column = !matches!(self.lyrics_visibility, LyricsVisibility::Never);
         let is_vertical =
             self.layout_mode.is_vertical(app_container.width, self.vertical_threshold);
-        // Vertical mode forces the small-cover sizing regardless of the
-        // `large_art` preference, matching the Library tab.
-        let large_art = self.preferences.player_layout().large_cover() && !is_vertical;
+        let layout =
+            if is_vertical { PlayerLayout::Compact } else { self.preferences.player_layout() };
 
         let (left, center, right) = if is_vertical {
             self.build_vertical_chunks(app_container)
@@ -404,7 +405,7 @@ impl App {
             &self.theme,
         );
 
-        self.render_player(frame, &center, large_art);
+        self.render_player(frame, &center, layout);
         self.render_library_right(frame, right);
 
         self.create_popup(frame);

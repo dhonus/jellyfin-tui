@@ -515,14 +515,6 @@ impl PlayerLayout {
         matches!(self, Self::LargeCover)
     }
 
-    /// Vertical mode has no left pane to put a large cover in.
-    pub fn in_strip(self) -> Self {
-        match self {
-            Self::LargeCover => Self::Medium,
-            other => other,
-        }
-    }
-
     pub fn label(self) -> &'static str {
         match self {
             Self::LargeCover => "large cover art",

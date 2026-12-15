@@ -39,7 +39,8 @@ impl App {
     pub fn render_home(&mut self, app_container: Rect, frame: &mut Frame) {
         let is_vertical =
             self.layout_mode.is_vertical(app_container.width, self.vertical_threshold);
-        let large_art = self.preferences.player_layout().large_cover() && !is_vertical;
+        let layout =
+            if is_vertical { PlayerLayout::Compact } else { self.preferences.player_layout() };
         let (left, center, right) = if is_vertical {
             self.build_vertical_chunks(app_container)
         } else {
@@ -56,7 +57,7 @@ impl App {
             _ => {}
         }
         self.render_library_center(frame, &center);
-        self.render_player(frame, &center, large_art);
+        self.render_player(frame, &center, layout);
         self.render_library_right(frame, right);
         self.create_popup(frame);
     }
@@ -118,13 +119,13 @@ impl App {
     /// The stacked layout shared by Library/Albums/Playlists in narrow mode, as the same
     /// (list, tracks + player, lyrics + queue + download) columns `build_horizontal_chunks` gives.
     /// From six rows: [list, tracks, lyrics, queue, download, player]. Lyrics is up to 5 rows
-    /// (or 0 when hidden), download is 3 or 0, player follows the layout. The remaining space is
+    /// (or 0 when hidden), download is 3 or 0, player is compact. The remaining space is
     /// split between list/tracks/queue using the preferred (a, b, c) vertical pane ratios.
     pub(crate) fn build_vertical_chunks(
         &self,
         app_container: Rect,
     ) -> (PaneChunks, PaneChunks, PaneChunks) {
-        let player_height = self.player_height(self.preferences.player_layout().in_strip());
+        let player_height = self.player_height(PlayerLayout::Compact);
         let download_height = if self.download_item.is_some() { 3 } else { 0 };
         let lyrics_height = if self.show_lyrics_panel() {
             // up to 3 lines, fewer when that's all there is (a message counts as one); wrapped
@@ -224,6 +225,7 @@ impl App {
             height: img_area.height,
         };
         frame.render_stateful_widget(StatefulImage::default(), centered, cover_art);
+        self.hit(centered, crate::mouse::Target::PlayerTitle);
 
         layout
     }
@@ -1736,12 +1738,12 @@ impl App {
         &mut self,
         frame: &mut Frame,
         center: &std::rc::Rc<[Rect]>,
-        large_art: bool,
+        layout: PlayerLayout,
     ) {
-        if !large_art && self.preferences.player_layout().in_strip() == PlayerLayout::Medium {
+        if layout == PlayerLayout::Medium {
             return self.render_player_medium(frame, center[1]);
         }
-        let with_cover = self.cover_art.is_some() && !large_art;
+        let with_cover = self.cover_art.is_some() && !layout.large_cover();
         let block = Block::default()
             .borders(Borders::ALL)
             .border_type(self.border_type)
@@ -1777,6 +1779,7 @@ impl App {
                     height: size.height,
                 };
                 frame.render_stateful_widget(StatefulImage::default(), centered, art);
+                self.hit(centered, crate::mouse::Target::PlayerTitle);
             }
         }
 
@@ -1916,6 +1919,7 @@ impl App {
                     height: size.height,
                 };
                 frame.render_stateful_widget(StatefulImage::default(), centered, art);
+                self.hit(centered, crate::mouse::Target::PlayerTitle);
             }
         }
 

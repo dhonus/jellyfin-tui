@@ -14,6 +14,7 @@ use crate::tui::App;
 
 const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 const WHEEL_BURST: Duration = Duration::from_millis(60);
+const WHEEL_LATCH: Duration = Duration::from_millis(250);
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Target {
@@ -45,8 +46,8 @@ pub struct MouseState {
     pub enabled: bool,
     hits: RefCell<Vec<Hit>>,
     last_click: Option<(Instant, Target, usize)>,
-    wheel: Option<(Instant, bool, usize)>, // last event, direction, streak
-    pointer: bool,                         // cursor:pointer
+    wheel: Option<(Instant, bool, usize, Target)>, // last event, direction, streak, target
+    pointer: bool,                                 // cursor:pointer
 }
 
 /// Sets the mouse cursor shape (OSC 22). Terminals without support ignore it.
@@ -142,6 +143,7 @@ impl App {
             MouseEventKind::ScrollDown => false,
             MouseEventKind::Down(button) => {
                 self.dirty = true;
+                self.mouse.wheel = None;
                 let button = match button {
                     MouseButton::Left if ev.modifiers.contains(KeyModifiers::CONTROL) => {
                         MouseButton::Right
@@ -164,8 +166,8 @@ impl App {
         if self.show_help {
             return self.route_action(&action).await;
         }
-        let Some(hit) = hit else { return };
-        match hit.target {
+        let Some((target, steps)) = self.wheel_step(up, hit.map(|h| h.target)) else { return };
+        match target {
             Target::Volume => self.volume_delta(if up { 5 } else { -5 }).await,
             Target::Tab(_)
             | Target::SearchBar
@@ -181,7 +183,7 @@ impl App {
                 } else if target != Target::Popup {
                     return;
                 }
-                for _ in 0..self.wheel_step(up) {
+                for _ in 0..steps {
                     self.route_action(&action).await;
                 }
             }
@@ -221,7 +223,12 @@ impl App {
                 self.close_album_group();
                 return;
             }
-            target => self.focus(target),
+            target => {
+                if matches!(target, Target::Search(_)) {
+                    self.searching = false;
+                }
+                self.focus(target)
+            }
         }
 
         let Some(row) = row else {
@@ -253,18 +260,24 @@ impl App {
         }
     }
 
-    fn wheel_step(&mut self, up: bool) -> usize {
+    fn wheel_step(&mut self, up: bool, hovered: Option<Target>) -> Option<(Target, usize)> {
         let now = Instant::now();
-        let streak = match self.mouse.wheel {
-            Some((at, dir, n)) if dir == up && now.duration_since(at) < WHEEL_BURST => n + 1,
+        let gesture = self
+            .mouse
+            .wheel
+            .filter(|&(at, dir, ..)| dir == up && now.duration_since(at) < WHEEL_LATCH);
+        let target = gesture.map_or(hovered, |(.., target)| Some(target))?;
+        let streak = match gesture {
+            Some((at, _, n, _)) if now.duration_since(at) < WHEEL_BURST => n + 1,
             _ => 0,
         };
-        self.mouse.wheel = Some((now, up, streak));
-        match streak {
+        self.mouse.wheel = Some((now, up, streak, target));
+        let steps = match streak {
             0..=4 => 1,
             5..=11 => 2,
             _ => 3,
-        }
+        };
+        Some((target, steps))
     }
 
     fn is_album_header_row(&self, hit: Hit, row: usize) -> bool {
@@ -311,7 +324,6 @@ impl App {
                 self.state.active_section = next;
             }
             Target::Search(section) => {
-                self.searching = false;
                 self.state.search_section = match section {
                     0 => SearchSection::Artists,
                     1 => SearchSection::Albums,
