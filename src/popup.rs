@@ -3013,9 +3013,11 @@ impl crate::tui::App {
 
         let artist_id = artist.id.clone();
         let track_id = song.id.clone();
+        if self.state.active_section == ActiveSection::Popup {
+            self.close_popup();
+        }
         self.open_artist(&artist_id).await;
         self.land_on_track(&track_id);
-        self.close_popup();
         Some(())
     }
 
