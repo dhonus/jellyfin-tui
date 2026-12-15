@@ -152,6 +152,7 @@ pub enum PopupMenu {
     PlaylistCreate {
         name: String,
         public: bool,
+        track_ids: Vec<String>, // added once it exists
     },
     PlaylistsChangeSort {
         sort: Sort,
@@ -958,7 +959,7 @@ impl PopupMenu {
                 PopupAction::new("Yes", PopupCommand::Yes, ONLINE),
                 PopupAction::new("No", PopupCommand::No, ONLINE),
             ],
-            PopupMenu::PlaylistCreate { name, public } => vec![
+            PopupMenu::PlaylistCreate { name, public, .. } => vec![
                 PopupAction::new(
                     if name.is_empty() {
                         "Type in the new playlist name".into()
@@ -1133,7 +1134,8 @@ impl PopupMenu {
             PopupMenu::TrackAddToPlaylist { playlists, .. }
             | PopupMenu::PlaylistTrackAddToPlaylist { playlists, .. }
             | PopupMenu::TracksAddToPlaylist { playlists, .. } => {
-                let mut actions = vec![];
+                let mut actions =
+                    vec![PopupAction::new("New playlist", PopupCommand::Create, ONLINE)];
                 for playlist in playlists {
                     actions.push(PopupAction::new(
                         format!(
@@ -1717,13 +1719,6 @@ impl crate::tui::App {
                     self.locate_queue_track(selected).await?;
                 }
                 PopupCommand::AddToPlaylist { .. } => {
-                    if self.playlists.is_empty() {
-                        self.set_generic_message(
-                            "No playlists available",
-                            "Create a playlist before adding this track.",
-                        );
-                        return Some(());
-                    }
                     self.popup.current_menu = Some(PopupMenu::TrackAddToPlaylist {
                         track_name,
                         track_id,
@@ -2627,13 +2622,7 @@ impl crate::tui::App {
                         self.set_generic_message("Error removing downloads", &e);
                     }
                 }
-                PopupCommand::Create => {
-                    self.popup.current_menu =
-                        Some(PopupMenu::PlaylistCreate { name: "".to_string(), public: false });
-                    self.popup.editing_new = "".to_string();
-                    self.popup.selected.select_first();
-                    self.popup.editing = true;
-                }
+                PopupCommand::Create => self.open_create_playlist(vec![]),
                 PopupCommand::Delete => {
                     self.popup.current_menu = Some(PopupMenu::PlaylistConfirmDelete {
                         playlist_name: selected_playlist.name.clone(),
@@ -2754,61 +2743,6 @@ impl crate::tui::App {
                     _ => {}
                 }
             }
-            PopupMenu::PlaylistCreate { name, mut public } => match action {
-                PopupCommand::Type => {
-                    self.popup.editing = true;
-                }
-                PopupCommand::Toggle => {
-                    public = !public;
-                    self.popup.current_menu =
-                        Some(PopupMenu::PlaylistCreate { name: name.clone(), public });
-                }
-                PopupCommand::Create => {
-                    if name.trim().is_empty() {
-                        self.popup.editing = true;
-                        self.popup.selected.select_first();
-                        return None;
-                    }
-                    if let Ok(id) = self.client.as_ref()?.create_playlist(&name, public).await {
-                        // show it now rather than after a full library sync; the next sync
-                        // replaces the row wholesale anyway
-                        let playlist = Playlist {
-                            id: id.clone(),
-                            name: name.clone(),
-                            date_created: iso8601_now(),
-                            type_: "Playlist".to_string(),
-                            child_count: 0,
-                            ..Default::default()
-                        };
-                        let _ = self
-                            .db
-                            .cmd_tx
-                            .send(Command::Create(CreateCommand::Playlist {
-                                playlist: playlist.clone(),
-                            }))
-                            .await
-                            .log_dbg("insert new playlist");
-
-                        self.original_playlists.push(playlist);
-                        self.reorder_lists();
-                        if let Some(index) = self.playlists.iter().position(|p| p.id == id) {
-                            self.state.selected_playlist.select(Some(index));
-                        }
-
-                        self.close_popup();
-                        self.notify(format!("Created {}", name));
-                    } else {
-                        self.set_generic_message(
-                            "Error creating playlist",
-                            &format!("Failed to create playlist {}.", name),
-                        );
-                    }
-                }
-                PopupCommand::Cancel => {
-                    self.close_popup();
-                }
-                _ => {}
-            },
             PopupMenu::PlaylistsChangeFilter { .. } => match action {
                 PopupCommand::Normal => {
                     self.preferences.playlist_filter = Filter::Normal;
@@ -3080,16 +3014,18 @@ impl crate::tui::App {
 
     /// Open the playlist picker for `track_ids`.
     fn open_add_to_playlist(&mut self, track_ids: Vec<String>) {
-        if self.playlists.is_empty() {
-            self.set_generic_message(
-                "No playlists available",
-                "Create a playlist before adding these tracks.",
-            );
-            return;
-        }
         self.popup.current_menu =
             Some(PopupMenu::TracksAddToPlaylist { track_ids, playlists: self.playlists.clone() });
         self.popup.selected.select_first();
+    }
+
+    /// The name prompt for a new playlist, which gets `track_ids` once created.
+    fn open_create_playlist(&mut self, track_ids: Vec<String>) {
+        self.popup.current_menu =
+            Some(PopupMenu::PlaylistCreate { name: String::new(), public: false, track_ids });
+        self.popup.editing_new = String::new();
+        self.popup.selected.select_first();
+        self.popup.editing = true;
     }
 
     async fn handle_add_to_playlist_action(
@@ -3105,6 +3041,7 @@ impl crate::tui::App {
                         let track_ids = vec![track_id.clone()];
                         self.add_selection_to_playlist(&track_ids, playlists, playlist_id).await;
                     }
+                    PopupCommand::Create => self.open_create_playlist(vec![track_id.clone()]),
                     _ => {
                         self.close_popup();
                     }
@@ -3116,9 +3053,79 @@ impl crate::tui::App {
                     PopupCommand::AddToPlaylist { playlist_id } => {
                         self.add_selection_to_playlist(track_ids, playlists, playlist_id).await;
                     }
+                    PopupCommand::Create => self.open_create_playlist(track_ids.clone()),
                     _ => {
                         self.close_popup();
                     }
+                }
+                true
+            }
+            PopupMenu::PlaylistCreate { name, public, track_ids } => {
+                match action {
+                    PopupCommand::Type => {
+                        self.popup.editing = true;
+                    }
+                    PopupCommand::Toggle => {
+                        self.popup.current_menu = Some(PopupMenu::PlaylistCreate {
+                            name: name.clone(),
+                            public: !public,
+                            track_ids: track_ids.clone(),
+                        });
+                    }
+                    PopupCommand::Create => {
+                        if name.trim().is_empty() {
+                            self.popup.editing = true;
+                            self.popup.selected.select_first();
+                            return true;
+                        }
+                        let created = match &self.client {
+                            Some(client) => client.create_playlist(name, *public).await.ok(),
+                            None => None,
+                        };
+                        if let Some(id) = created {
+                            // show it now rather than after a full library sync; the next sync
+                            // replaces the row wholesale anyway
+                            let playlist = Playlist {
+                                id: id.clone(),
+                                name: name.clone(),
+                                date_created: iso8601_now(),
+                                type_: "Playlist".to_string(),
+                                child_count: 0,
+                                ..Default::default()
+                            };
+                            let _ = self
+                                .db
+                                .cmd_tx
+                                .send(Command::Create(CreateCommand::Playlist {
+                                    playlist: playlist.clone(),
+                                }))
+                                .await
+                                .log_dbg("insert new playlist");
+
+                            self.original_playlists.push(playlist.clone());
+                            self.reorder_lists();
+                            if let Some(index) = self.playlists.iter().position(|p| p.id == id) {
+                                self.state.selected_playlist.select(Some(index));
+                            }
+
+                            if track_ids.is_empty() {
+                                self.close_popup();
+                                self.notify(format!("Created {}", name));
+                            } else {
+                                let playlists = std::slice::from_ref(&playlist);
+                                self.add_selection_to_playlist(track_ids, playlists, &id).await;
+                            }
+                        } else {
+                            self.set_generic_message(
+                                "Error creating playlist",
+                                &format!("Failed to create playlist {}.", name),
+                            );
+                        }
+                    }
+                    PopupCommand::Cancel => {
+                        self.close_popup();
+                    }
+                    _ => {}
                 }
                 true
             }

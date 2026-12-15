@@ -274,7 +274,8 @@ impl App {
         } else {
             // every matching row, not just the windowed ones built above
             let items_len = playlist_tracks.len();
-            let duration = helpers::format_ticks(self.state.current_playlist.run_time_ticks);
+            let duration =
+                helpers::format_ticks(self.playlist_tracks.iter().map(|t| t.run_time_ticks).sum());
 
             let mut header_cells = vec![];
             if self.select.is_active_in(SelectPane::Playlist) {
@@ -543,6 +544,9 @@ impl App {
                 }))
                 .await;
             self.renumber_playlist_positions();
+        } else {
+            self.cancel_playlist_edit();
+            self.warn("Could not save the new order");
         }
 
         self.playlist_editing = false;

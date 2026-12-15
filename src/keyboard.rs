@@ -1809,12 +1809,16 @@ impl App {
 
         match which {
             Selectable::Artist => {
-                let Some(artist) = self.original_artists.iter_mut().find(|a| a.id == id) else {
+                let Some(artist) = self.original_artists.iter().find(|a| a.id == id) else {
                     return;
                 };
                 let favorite = !artist.user_data.is_favorite;
-                artist.user_data.is_favorite = favorite;
-                let _ = client.set_favorite(&id, favorite).await;
+                if client.set_favorite(&id, favorite).await.is_err() {
+                    return self.warn("Failed to update favorite");
+                }
+                for artist in self.original_artists.iter_mut().filter(|a| a.id == id) {
+                    artist.user_data.is_favorite = favorite;
+                }
                 let _ = set_favorite_artist(&self.db.pool, &id, favorite).await;
                 self.reorder_lists();
             }
@@ -1825,12 +1829,16 @@ impl App {
                 self.set_album_favorite(&id, !album.user_data.is_favorite).await;
             }
             Selectable::Playlist => {
-                let Some(playlist) = self.original_playlists.iter_mut().find(|p| p.id == id) else {
+                let Some(playlist) = self.original_playlists.iter().find(|p| p.id == id) else {
                     return;
                 };
                 let favorite = !playlist.user_data.is_favorite;
-                playlist.user_data.is_favorite = favorite;
-                let _ = client.set_favorite(&id, favorite).await;
+                if client.set_favorite(&id, favorite).await.is_err() {
+                    return self.warn("Failed to update favorite");
+                }
+                for playlist in self.original_playlists.iter_mut().filter(|p| p.id == id) {
+                    playlist.user_data.is_favorite = favorite;
+                }
                 let _ = set_favorite_playlist(&self.db.pool, &id, favorite).await;
                 self.reorder_lists();
             }
@@ -1842,15 +1850,13 @@ impl App {
                 };
                 let favorite = !track.user_data.is_favorite;
                 // a discography header stands for its album
-                return match track.header_album_id().map(String::from) {
+                match track.header_album_id().map(String::from) {
                     Some(album_id) => self.set_album_favorite(&album_id, favorite).await,
                     None => self.set_track_favorite(&id, favorite).await,
-                };
+                }
             }
-            Selectable::Popup => return,
+            Selectable::Popup => {}
         }
-        // favourites sort first, so the item may have moved
-        self.reposition_cursor(&id, which);
     }
 
     /// Favourite a track on the server, in the db, and everywhere it is listed.
@@ -1879,7 +1885,10 @@ impl App {
     /// Same for an album, including its header in the open discography.
     async fn set_album_favorite(&mut self, id: &String, favorite: bool) {
         let Some(client) = &self.client else { return };
-        let _ = client.set_favorite(id, favorite).await;
+        if client.set_favorite(id, favorite).await.is_err() {
+            self.warn("Failed to update favorite");
+            return;
+        }
         let _ = set_favorite_album(&self.db.pool, id, favorite).await;
 
         for album in self.original_albums.iter_mut().filter(|a| &a.id == id) {

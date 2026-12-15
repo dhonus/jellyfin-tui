@@ -1116,6 +1116,7 @@ impl App {
         let artist_id = self.selected_id(Selectable::Artist);
         let track_id = self.selected_id(Selectable::Track);
         let album_id = self.selected_id(Selectable::Album);
+        let playlist_id = self.selected_id(Selectable::Playlist);
 
         self.artists = self.original_artists.clone();
         self.albums = self.original_albums.clone();
@@ -1318,6 +1319,7 @@ impl App {
         self.reposition_cursor(&artist_id, Selectable::Artist);
         self.reposition_cursor(&album_id, Selectable::Album);
         self.reposition_cursor(&track_id, Selectable::Track);
+        self.reposition_cursor(&playlist_id, Selectable::Playlist);
     }
 
     pub async fn run(&mut self) -> std::result::Result<(), Box<dyn std::error::Error>> {

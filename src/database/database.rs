@@ -80,6 +80,8 @@ pub enum Status {
     PlaylistFetched { generation: u64, result: Option<(Vec<DiscographySong>, bool)> },
     LyricsFetched { song_id: String, lyrics: Option<Vec<Lyric>> },
     PlaylistUpdated { id: String },
+    // a background refresh of this artist or playlist finished, changed or not
+    Refreshed { id: String },
 
     UpdateStarted,
     // which phase the global updater is in, and how far through it is (0.0..=1.0)
@@ -626,6 +628,7 @@ async fn handle_update(
                     .log_dbg("status update failed");
                 log::error!("Failed to update discography for artist {}: {}", artist_id, e);
             }
+            let _ = tx.send(Status::Refreshed { id: artist_id }).await;
         })),
         UpdateCommand::SongPlayed { track_id } => {
             let _ = sqlx::query("UPDATE tracks SET last_played = CURRENT_TIMESTAMP WHERE id = ?")
@@ -647,6 +650,7 @@ async fn handle_update(
                     .log_dbg("status update failed");
                 log::error!("Failed to update playlist {}: {}", playlist_id, e);
             }
+            let _ = tx.send(Status::Refreshed { id: playlist_id }).await;
         })),
         UpdateCommand::OfflineRepair => {
             let data_dir = match dirs::data_dir() {

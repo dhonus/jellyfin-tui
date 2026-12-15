@@ -142,6 +142,7 @@ fn menus_below_a_root_are_not_filtered_by_multi() {
             name: "P".to_string(),
             ..Default::default()
         }],
+        held: Default::default(),
     };
 
     assert!(!is_track_root(&picker));
@@ -161,6 +162,7 @@ fn a_live_selection_does_not_empty_the_playlist_picker() {
             name: "P".to_string(),
             ..Default::default()
         }],
+        held: Default::default(),
     };
 
     let shown = filter_options(picker.options(&symbols), &picker, false, true);
