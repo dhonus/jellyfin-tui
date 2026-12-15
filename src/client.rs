@@ -1796,8 +1796,8 @@ pub(crate) fn device_name() -> String {
 }
 
 fn random_string() -> String {
-    let charset = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
-    random_string::generate(10, charset)
+    use rand::RngExt;
+    rand::rng().sample_iter(rand::distr::Alphanumeric).take(10).map(char::from).collect()
 }
 
 /// TYPES ///

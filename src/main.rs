@@ -29,7 +29,6 @@ mod ui;
 
 use dirs::data_dir;
 use flexi_logger::{FileSpec, Logger};
-use fs2::FileExt;
 use std::backtrace::Backtrace;
 use std::env;
 use std::fs::{File, OpenOptions};
@@ -228,8 +227,8 @@ fn check_single_instance() -> File {
         }
     };
 
-    if let Err(e) = file.try_lock_exclusive() {
-        if e.kind() == std::io::ErrorKind::WouldBlock {
+    if let Err(e) = file.try_lock() {
+        if matches!(e, std::fs::TryLockError::WouldBlock) {
             println!("Another instance of jellyfin-tui is already running.");
             std::process::exit(0);
         }
