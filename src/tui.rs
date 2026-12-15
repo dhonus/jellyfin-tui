@@ -433,6 +433,8 @@ pub struct App {
     last_state_saved: Instant,
     scrobble_this: (String, u64), // an id of the previous song we want to scrobble when it ends, and the position in jellyfin ticks
     should_scrobble: bool,        // flag to track if we should scrobble the current song
+    pub incognito: bool,
+    private_track: Option<String>, // started in incognito, unreported until the next track
     pub controls: Option<MediaControls>,
     pub db: DatabaseWrapper,
 
@@ -702,6 +704,8 @@ impl App {
 
             scrobble_this: (String::from(""), 0),
             should_scrobble: false,
+            incognito: false,
+            private_track: None,
             controls,
 
             db,
@@ -1518,6 +1522,29 @@ impl App {
         }
     }
 
+    pub(crate) fn reports(&self, track_id: &str) -> bool {
+        self.client.is_some() && !self.incognito && self.private_track.as_deref() != Some(track_id)
+    }
+
+    pub(crate) async fn toggle_incognito(&mut self) {
+        // position 0 clears the server's now playing without counting it as listened
+        if !self.incognito && !self.stopped && self.reports(&self.active_song_id) {
+            let _ = self
+                .db
+                .cmd_tx
+                .send(Command::Jellyfin(JellyfinCommand::Stopped {
+                    id: Some(self.active_song_id.clone()),
+                    position_ticks: Some(0),
+                }))
+                .await
+                .log_dbg("stopped report");
+        }
+        self.incognito = !self.incognito;
+        self.scrobble_this = (String::new(), 0);
+        self.private_track =
+            (!self.incognito && !self.stopped).then(|| self.active_song_id.clone());
+    }
+
     pub async fn report_progress_if_needed(&mut self) -> Result<(), Box<dyn std::error::Error>> {
         let reported_song_id = self
             .state
@@ -1526,6 +1553,7 @@ impl App {
             .map(|s| s.id.clone())
             .unwrap_or_else(|| self.active_song_id.clone());
 
+        let reportable = self.reports(&reported_song_id);
         let playback = &self.state.current_playback_state;
 
         let current = ProgressReportInternal {
@@ -1553,14 +1581,14 @@ impl App {
                 .is_some_and(|prev| prev.current_index != current.current_index);
 
             self.state.last_reported = Some(current);
-            if !self.active_song_id.is_empty() && !index_changed {
+            if reportable && !self.active_song_id.is_empty() && !index_changed {
                 self.scrobble_this = (
                     self.active_song_id.clone(),
                     (self.state.current_playback_state.position * 10_000_000.0) as u64,
                 );
             }
 
-            if self.client.is_some() {
+            if reportable {
                 let _ = self
                     .db
                     .cmd_tx
@@ -1664,7 +1692,7 @@ impl App {
         let song_changed = song.id != self.active_song_id || self.song_changed;
         let should_scrobble = (self.should_scrobble || song_changed) && !self.paused;
 
-        if should_scrobble && self.client.is_some() {
+        if should_scrobble && self.reports(&song.id) {
             self.should_scrobble = false;
 
             // Scrobble. The way to do scrobbling in jellyfin is using the last.fm jellyfin plugin.
@@ -1743,6 +1771,7 @@ impl App {
 
         self.song_changed = false;
         self.active_song_id = song.id.clone();
+        self.private_track.take_if(|id| *id != song.id);
         self.state.selected_lyric_manual_override = false;
 
         let lyrics_pending = self.set_lyrics().await?;
@@ -2228,6 +2257,11 @@ impl App {
         if self.client.is_none() {
             status_bar.push(
                 Span::raw("offline").fg(self.theme.resolve(&self.theme.foreground_secondary)),
+            );
+        }
+        if self.incognito {
+            status_bar.push(
+                Span::raw("incognito").fg(self.theme.resolve(&self.theme.foreground_secondary)),
             );
         }
 
@@ -2891,8 +2925,11 @@ impl App {
         }
         let _ = self.preferences.save().log_err("save preferences");
         if let Some(client) = &self.client {
-            let stopped = tokio::time::timeout(Duration::from_secs(2), client.stopped(None, None));
-            let _ = stopped.await.log_err("send stopped event");
+            if !self.incognito {
+                let stopped =
+                    tokio::time::timeout(Duration::from_secs(2), client.stopped(None, None));
+                let _ = stopped.await.log_err("send stopped event");
+            }
             client.close_socket().await;
         }
         let _ = self.set_window_title(None).log_dbg("clear window title");

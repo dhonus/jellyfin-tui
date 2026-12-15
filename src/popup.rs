@@ -105,6 +105,7 @@ pub enum PopupMenu {
         player_layout: PlayerLayout,
         downloading: bool,
         sleep_timer_enabled: bool,
+        incognito: bool,
     },
     GlobalPlayerLayout {
         layout: PlayerLayout,
@@ -319,6 +320,7 @@ pub enum PopupCommand {
     SleepTimer,
     SleepEndTrack,
     SleepOff,
+    ToggleIncognito,
     AlbumCollapseSettings,
     SetCollapseMode(AlbumCollapseMode),
     ToggleAlbumCovers,
@@ -627,80 +629,91 @@ impl PopupMenu {
                 PopupAction::new("Ok", PopupCommand::Ok, NONE),
             ],
             // ---------- Global commands ---------- //
-            PopupMenu::GlobalRoot { track_based_art, player_layout, downloading, .. } => {
-                grouped(vec![
-                    (
-                        "Playback",
-                        vec![PopupAction::new("Sleep timer", PopupCommand::SleepTimer, NONE)],
-                    ),
-                    (
-                        "Appearance",
-                        vec![
-                            PopupAction::new("Theme", PopupCommand::GlobalSetTheme, NONE),
-                            PopupAction::new(
-                                format!("Player layout ({})", player_layout.label()),
-                                PopupCommand::PlayerLayoutSettings,
-                                NONE,
+            PopupMenu::GlobalRoot {
+                track_based_art,
+                player_layout,
+                downloading,
+                incognito,
+                ..
+            } => grouped(vec![
+                (
+                    "Playback",
+                    vec![
+                        PopupAction::new("Sleep timer", PopupCommand::SleepTimer, NONE),
+                        toggle(
+                            symbols,
+                            "Incognito (don't report playback to Jellyfin)",
+                            PopupCommand::ToggleIncognito,
+                            *incognito,
+                            ONLINE,
+                        ),
+                    ],
+                ),
+                (
+                    "Appearance",
+                    vec![
+                        PopupAction::new("Theme", PopupCommand::GlobalSetTheme, NONE),
+                        PopupAction::new(
+                            format!("Player layout ({})", player_layout.label()),
+                            PopupCommand::PlayerLayoutSettings,
+                            NONE,
+                        ),
+                        PopupAction::new(
+                            format!(
+                                "Cover art source ({})",
+                                if *track_based_art { "track" } else { "album" }
                             ),
-                            PopupAction::new(
-                                format!(
-                                    "Cover art source ({})",
-                                    if *track_based_art { "track" } else { "album" }
-                                ),
-                                PopupCommand::CoverArtSourceSettings,
-                                NONE,
-                            ),
-                            PopupAction::new(
-                                "Reset section widths",
-                                PopupCommand::ResetSectionWidths,
-                                NONE,
-                            ),
-                        ],
-                    ),
-                    (
-                        "Library",
-                        vec![
-                            PopupAction::new(
-                                "Select music libraries",
-                                PopupCommand::SelectLibraries,
-                                NONE,
-                            ),
-                            PopupAction::new(
-                                "Synchronize with Jellyfin (runs every hour)",
-                                PopupCommand::Refresh,
-                                ONLINE,
-                            ),
-                            PopupAction::new(
-                                "Run a Jellyfin task",
-                                PopupCommand::RunScheduledTasks,
-                                ONLINE,
-                            ),
-                        ],
-                    ),
-                    (
-                        "Downloads",
-                        vec![
-                            PopupAction::new(
-                                "Repair offline downloads (could take a minute)",
-                                PopupCommand::OfflineRepair,
-                                NONE,
-                            ),
-                            PopupAction::new(
-                                "Stop downloading and abort queued",
-                                PopupCommand::CancelDownloads,
-                                ONLINE,
-                            )
-                            .style(Style::default().fg(
-                                if *downloading {
-                                    style::Color::Red
-                                } else {
-                                    style::Color::DarkGray
-                                },
-                            )),
-                        ],
-                    ),
-                ])
-            }
+                            PopupCommand::CoverArtSourceSettings,
+                            NONE,
+                        ),
+                        PopupAction::new(
+                            "Reset section widths",
+                            PopupCommand::ResetSectionWidths,
+                            NONE,
+                        ),
+                    ],
+                ),
+                (
+                    "Library",
+                    vec![
+                        PopupAction::new(
+                            "Select music libraries",
+                            PopupCommand::SelectLibraries,
+                            NONE,
+                        ),
+                        PopupAction::new(
+                            "Synchronize with Jellyfin (runs every hour)",
+                            PopupCommand::Refresh,
+                            ONLINE,
+                        ),
+                        PopupAction::new(
+                            "Run a Jellyfin task",
+                            PopupCommand::RunScheduledTasks,
+                            ONLINE,
+                        ),
+                    ],
+                ),
+                (
+                    "Downloads",
+                    vec![
+                        PopupAction::new(
+                            "Repair offline downloads (could take a minute)",
+                            PopupCommand::OfflineRepair,
+                            NONE,
+                        ),
+                        PopupAction::new(
+                            "Stop downloading and abort queued",
+                            PopupCommand::CancelDownloads,
+                            ONLINE,
+                        )
+                        .style(Style::default().fg(if *downloading {
+                            style::Color::Red
+                        } else {
+                            style::Color::DarkGray
+                        })),
+                    ],
+                ),
+            ]),
             PopupMenu::GlobalRunScheduledTask { tasks } => {
                 let mut actions = vec![];
                 let mut categories =
@@ -1817,6 +1830,10 @@ impl crate::tui::App {
                         sleep_timer_enabled,
                     });
                     self.popup.selected.select_first();
+                }
+                PopupCommand::ToggleIncognito => {
+                    self.toggle_incognito().await;
+                    self.close_popup();
                 }
                 _ => {}
             },
@@ -3141,6 +3158,7 @@ impl crate::tui::App {
                     player_layout: self.preferences.player_layout(),
                     downloading: self.download_item.is_some(),
                     sleep_timer_enabled: self.sleep_timer.is_some(),
+                    incognito: self.incognito,
                 });
                 self.popup.selected.select_first();
             }
