@@ -374,6 +374,12 @@ impl App {
 
     // called on terminal size change to fit the cover art again
     pub async fn refresh_cover_art(&mut self) {
+        // A new client needs Kitty images retransmitted even if the size hasn't changed.
+        if self.picker.as_ref().is_some_and(|p| p.protocol_type() == ProtocolType::Kitty) {
+            for cover in self.album_covers.covers.values_mut().flatten() {
+                cover.fitted = None;
+            }
+        }
         if self.cover_art_source.is_none() {
             if let Ok(reader) = image::ImageReader::open(&self.cover_art_path) {
                 if let Ok(img) = reader.decode() {
