@@ -161,7 +161,7 @@ impl App {
         self.clear_cover_art();
         let _ = self.handle_discord(true).await.log_dbg("discord update");
         self.update_mpris_position(self.state.current_playback_state.position);
-        if self.client.is_some() {
+        if self.reports(&self.active_song_id) {
             let _ = self
                 .db
                 .cmd_tx
@@ -215,7 +215,7 @@ impl App {
         self.mpv_handle.next().await;
         self.play().await;
         self.update_mpris_position(0.0);
-        if self.client.is_some() {
+        if self.reports(&self.active_song_id) {
             let _ = self
                 .db
                 .cmd_tx

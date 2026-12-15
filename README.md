@@ -160,6 +160,8 @@ servers:
 
 # Show album cover image
 art: true
+# Override startup detection (auto, kitty, sixel, iterm2, halfblocks).
+art_protocol: auto
 # Save and restore the state of the player (queue, volume, etc.)
 persist: true
 # Grab the primary color from the cover image (false => uses the current theme's `accent` instead)
@@ -178,6 +180,9 @@ album_column_threshold: 140 # columns; only used when album_column is 'auto'
 
 # Show how many albums each artist has, beside their name in the Artists list
 artist_album_count: true
+
+# mouse support. Click, scroll and shift+drag to select in most terminals
+mouse: false
 
 # Layout mode — 'auto' switches to vertical below vertical_threshold columns
 layout: auto # options: 'auto', 'vertical', 'horizontal'
@@ -527,6 +532,7 @@ The **Global Popup** is grouped into Playback, Appearance, Library and Downloads
 | Option                                            | Description                                                                                                                                                                                                   |
 |---------------------------------------------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | Sleep timer                                       | Fade out and pause after a set amount of time or pause when the current track ends. Great for listening before bed.                                                                                           |
+| Incognito (don't report playback to Jellyfin)     | Nothing you play is reported to Jellyfin, so it won't be scrobbled or counted. Shown as `incognito` in the status bar until you turn it off or restart.                                                      |
 | Theme                                             | Opens the theme picker                                                                                                                                                                                        |
 | Player layout ({`large/medium/compact`})          | Player area size. Large cover art can be cropped to fill the pane (on by default).                                                                                                                            |
 | Cover art source ({`track/album`})                | Determines whether to use the track's own artwork or the album's artwork when both are available. Also respected when downloading tracks for offline use.                                                     |

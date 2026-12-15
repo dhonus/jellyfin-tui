@@ -1200,13 +1200,7 @@ impl Client {
                 .await
         };
 
-        match response {
-            Ok(_) => {}
-            Err(_) => {
-                return Ok(());
-            }
-        }
-
+        response?.error_for_status()?;
         Ok(())
     }
 
@@ -1421,10 +1415,11 @@ impl Client {
                 "UserId": self.user_id
             }))
             .send()
-            .await;
+            .await?
+            .error_for_status()?;
 
         let playlist_id =
-            response?.json::<serde_json::Value>().await?["Id"].as_str().unwrap_or("").to_string();
+            response.json::<serde_json::Value>().await?["Id"].as_str().unwrap_or("").to_string();
         Ok(playlist_id)
     }
 
@@ -1441,7 +1436,8 @@ impl Client {
             .header(self.authorization_header.0.as_str(), self.authorization_header.1.as_str())
             .header("Content-Type", "application/json")
             .send()
-            .await
+            .await?
+            .error_for_status()
     }
 
     /// Updates a playlist on the server by sending the full definition
@@ -1462,7 +1458,7 @@ impl Client {
             .send()
             .await;
 
-        let mut full_playlist = response?.json::<serde_json::Value>().await?;
+        let mut full_playlist = response?.error_for_status()?.json::<serde_json::Value>().await?;
         // so far we only have rename
         full_playlist["Name"] = serde_json::Value::String(playlist.name.clone());
 
@@ -1472,7 +1468,8 @@ impl Client {
             .header("Content-Type", "application/json")
             .json(&full_playlist)
             .send()
-            .await
+            .await?
+            .error_for_status()
     }
 
     /// Adds one or more tracks to a playlist, in the order given.
@@ -1796,8 +1793,8 @@ pub(crate) fn device_name() -> String {
 }
 
 fn random_string() -> String {
-    let charset = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
-    random_string::generate(10, charset)
+    use rand::RngExt;
+    rand::rng().sample_iter(rand::distr::Alphanumeric).take(10).map(char::from).collect()
 }
 
 /// TYPES ///

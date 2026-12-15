@@ -27,7 +27,7 @@ jobs:
               echo "LIBRARY_PATH=$(brew --prefix)/lib" >> $GITHUB_ENV
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Setup deps
         run: ${{ matrix.setup }}

@@ -461,8 +461,11 @@ impl App {
                     self.recent_input_activity = tokio::time::Instant::now();
                     self.process_key_event(k).await;
                 }
-                Event::Mouse(_) => {
+                Event::Mouse(m) => {
                     self.recent_input_activity = tokio::time::Instant::now();
+                    if self.mouse.enabled {
+                        self.process_mouse_event(m).await;
+                    }
                 }
                 Event::Resize(c, r) => {
                     self.refresh_picker_font_size();
@@ -526,7 +529,7 @@ impl App {
         }
     }
 
-    async fn route_action(&mut self, action: &Action) {
+    pub(crate) async fn route_action(&mut self, action: &Action) {
         if self.state.active_section == ActiveSection::Popup {
             self.process_popup_action(action).await;
             return;
@@ -801,7 +804,7 @@ impl App {
         }
     }
 
-    async fn execute_seek(&mut self, secs: i64) {
+    pub(crate) async fn execute_seek(&mut self, secs: i64) {
         if self.stopped {
             return;
         }
@@ -1358,6 +1361,25 @@ impl App {
 
     /// Move the cursor of the focused list by `delta` rows.
     fn move_cursor(&mut self, delta: isize) {
+        let state = &mut self.state;
+        match state.active_section {
+            ActiveSection::Queue if !state.queue.is_empty() => {
+                state.selected_queue_item_manual_override = true;
+                let last = state.queue.len() - 1;
+                let row = state.selected_queue_item.selected().unwrap_or(0).min(last);
+                state.selected_queue_item.select(Some(row.saturating_add_signed(delta).min(last)));
+            }
+            ActiveSection::Lyrics => {
+                let len = self.lyrics.as_ref().map_or(0, |(_, lyrics, _)| lyrics.len());
+                if len > 0 {
+                    state.selected_lyric_manual_override = true;
+                    let row = state.selected_lyric.selected().unwrap_or(state.current_lyric);
+                    let row = row.min(len - 1).saturating_add_signed(delta).min(len - 1);
+                    state.selected_lyric.select(Some(row));
+                }
+            }
+            _ => {}
+        }
         if let Some(which) = self.focused() {
             let row = self.selected_row(which).map_or(0, |row| row.saturating_add_signed(delta));
             self.select_by_index(which, row);
@@ -1396,13 +1418,14 @@ impl App {
             ActiveSection::Queue => {
                 if !self.state.queue.is_empty() {
                     self.state.selected_queue_item_manual_override = true;
-                    self.state.selected_queue_item.select_last();
+                    self.state.selected_queue_item.select(Some(self.state.queue.len() - 1));
                 }
             }
             ActiveSection::Lyrics => {
                 self.state.selected_lyric_manual_override = true;
-                if self.lyrics.as_ref().is_some_and(|(_, lyrics, _)| !lyrics.is_empty()) {
-                    self.state.selected_lyric.select_last();
+                if let Some((_, lyrics, _)) = self.lyrics.as_ref().filter(|(_, l, _)| !l.is_empty())
+                {
+                    self.state.selected_lyric.select(Some(lyrics.len() - 1));
                 }
             }
             ActiveSection::Popup => {
@@ -1411,7 +1434,22 @@ impl App {
         }
     }
 
+    fn jump_lyrics_paragraph(&mut self, forward: bool) {
+        let Some((_, lyrics, _)) = &self.lyrics else {
+            return;
+        };
+        let blank: Vec<bool> = lyrics.iter().map(|l| l.text.trim().is_empty()).collect();
+        let row = self.state.selected_lyric.selected().unwrap_or(self.state.current_lyric);
+        if let Some(target) = crate::helpers::paragraph_jump(&blank, row, forward) {
+            self.state.selected_lyric_manual_override = true;
+            self.state.selected_lyric.select(Some(target));
+        }
+    }
+
     fn jump_forward(&mut self) {
+        if self.state.active_section == ActiveSection::Lyrics {
+            return self.jump_lyrics_paragraph(true);
+        }
         match self.focused() {
             // start of the next album: its first track, or the header if collapsed
             Some(Selectable::Track) => {
@@ -1444,6 +1482,9 @@ impl App {
     }
 
     fn jump_backward(&mut self) {
+        if self.state.active_section == ActiveSection::Lyrics {
+            return self.jump_lyrics_paragraph(false);
+        }
         match self.focused() {
             // go to the start of the current album; if already there, the previous one
             Some(Selectable::Track) => {
@@ -1768,12 +1809,16 @@ impl App {
 
         match which {
             Selectable::Artist => {
-                let Some(artist) = self.original_artists.iter_mut().find(|a| a.id == id) else {
+                let Some(artist) = self.original_artists.iter().find(|a| a.id == id) else {
                     return;
                 };
                 let favorite = !artist.user_data.is_favorite;
-                artist.user_data.is_favorite = favorite;
-                let _ = client.set_favorite(&id, favorite).await;
+                if client.set_favorite(&id, favorite).await.is_err() {
+                    return self.warn("Failed to update favorite");
+                }
+                for artist in self.original_artists.iter_mut().filter(|a| a.id == id) {
+                    artist.user_data.is_favorite = favorite;
+                }
                 let _ = set_favorite_artist(&self.db.pool, &id, favorite).await;
                 self.reorder_lists();
             }
@@ -1784,12 +1829,16 @@ impl App {
                 self.set_album_favorite(&id, !album.user_data.is_favorite).await;
             }
             Selectable::Playlist => {
-                let Some(playlist) = self.original_playlists.iter_mut().find(|p| p.id == id) else {
+                let Some(playlist) = self.original_playlists.iter().find(|p| p.id == id) else {
                     return;
                 };
                 let favorite = !playlist.user_data.is_favorite;
-                playlist.user_data.is_favorite = favorite;
-                let _ = client.set_favorite(&id, favorite).await;
+                if client.set_favorite(&id, favorite).await.is_err() {
+                    return self.warn("Failed to update favorite");
+                }
+                for playlist in self.original_playlists.iter_mut().filter(|p| p.id == id) {
+                    playlist.user_data.is_favorite = favorite;
+                }
                 let _ = set_favorite_playlist(&self.db.pool, &id, favorite).await;
                 self.reorder_lists();
             }
@@ -1801,15 +1850,13 @@ impl App {
                 };
                 let favorite = !track.user_data.is_favorite;
                 // a discography header stands for its album
-                return match track.header_album_id().map(String::from) {
+                match track.header_album_id().map(String::from) {
                     Some(album_id) => self.set_album_favorite(&album_id, favorite).await,
                     None => self.set_track_favorite(&id, favorite).await,
-                };
+                }
             }
-            Selectable::Popup => return,
+            Selectable::Popup => {}
         }
-        // favourites sort first, so the item may have moved
-        self.reposition_cursor(&id, which);
     }
 
     /// Favourite a track on the server, in the db, and everywhere it is listed.
@@ -1838,7 +1885,10 @@ impl App {
     /// Same for an album, including its header in the open discography.
     async fn set_album_favorite(&mut self, id: &String, favorite: bool) {
         let Some(client) = &self.client else { return };
-        let _ = client.set_favorite(id, favorite).await;
+        if client.set_favorite(id, favorite).await.is_err() {
+            self.warn("Failed to update favorite");
+            return;
+        }
         let _ = set_favorite_album(&self.db.pool, id, favorite).await;
 
         for album in self.original_albums.iter_mut().filter(|a| &a.id == id) {

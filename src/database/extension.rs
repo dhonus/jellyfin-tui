@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use sqlx::migrate::Migrator;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
 use sqlx::{migrate::MigrateDatabase, FromRow, Pool, Row, Sqlite, SqlitePool};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -172,6 +172,14 @@ impl tui::App {
                 self.original_playlists =
                     get_all_playlists(&self.db.pool).await.unwrap_or_default();
                 self.reorder_lists();
+            }
+            Status::Refreshed { id } => {
+                if self.state.current_artist.id == id {
+                    self.discography_stale = false;
+                }
+                if self.state.current_playlist.id == id {
+                    self.playlist_stale = false;
+                }
             }
             Status::DiscographyUpdated { id } => {
                 if self.state.current_artist.id == id {
@@ -587,7 +595,9 @@ pub async fn query_download_track(
         ) VALUES (?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE
           SET download_status = excluded.download_status,
-              queued_at = excluded.queued_at;
+              queued_at = excluded.queued_at
+          -- downloaded, queued or in flight already: leave it be (and keep its place in line)
+          WHERE tracks.download_status = 'NotDownloaded';
         "#,
     )
     .bind(&track.id)
@@ -666,7 +676,8 @@ pub async fn query_download_tracks(
             ) VALUES (?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE
               SET download_status = excluded.download_status,
-                  queued_at = excluded.queued_at;
+                  queued_at = excluded.queued_at
+              WHERE tracks.download_status = 'NotDownloaded';
             "#,
         )
         .bind(&track.id)
@@ -1193,6 +1204,26 @@ pub async fn set_playlist_order(
 }
 
 /// Remove every copy of each track id, renumbering the rest.
+/// How many of `track_ids` each playlist holds. Only playlists synced locally are known.
+pub async fn playlists_holding(
+    pool: &SqlitePool,
+    track_ids: &[String],
+) -> Result<HashMap<String, usize>, sqlx::Error> {
+    if track_ids.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let placeholders = vec!["?"; track_ids.len()].join(",");
+    let sql = format!(
+        "SELECT playlist_id, COUNT(DISTINCT track_id) FROM playlist_membership \
+         WHERE track_id IN ({placeholders}) GROUP BY playlist_id"
+    );
+    let mut query = sqlx::query_as::<_, (String, i64)>(sqlx::AssertSqlSafe(sql));
+    for id in track_ids {
+        query = query.bind(id);
+    }
+    Ok(query.fetch_all(pool).await?.into_iter().map(|(id, n)| (id, n as usize)).collect())
+}
+
 pub async fn remove_playlist_membership(
     pool: &SqlitePool,
     playlist_id: &str,

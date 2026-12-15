@@ -5,7 +5,9 @@ The playlists tab is rendered here.
 
 use crate::client::{DiscographySong, Playlist};
 use crate::database::database::{Command, MembershipCommand, UpdateCommand};
-use crate::helpers::{playlist_add_diff, playlist_track_key, summarize_names, LogErr};
+use crate::helpers::{
+    playlist_add_diff, playlist_track_key, summarize_names, LogErr, PlayerLayout,
+};
 use crate::keyboard::*;
 use crate::select::SelectPane;
 use crate::tui::App;
@@ -20,9 +22,8 @@ impl App {
         let show_lyrics_column = !matches!(self.lyrics_visibility, LyricsVisibility::Never);
         let is_vertical =
             self.layout_mode.is_vertical(app_container.width, self.vertical_threshold);
-        // Vertical mode forces the small-cover sizing regardless of the
-        // `large_art` preference, matching the Library tab.
-        let large_art = self.preferences.player_layout().large_cover() && !is_vertical;
+        let layout =
+            if is_vertical { PlayerLayout::Compact } else { self.preferences.player_layout() };
 
         let (left, center, right) = if is_vertical {
             self.build_vertical_chunks(app_container)
@@ -135,6 +136,14 @@ impl App {
             .row_highlight_style(playlist_highlight_style);
 
         frame.render_stateful_widget(list, left[0], &mut view_state);
+        let offset = self.state.selected_playlist.offset();
+        self.hit_list(
+            left[0],
+            crate::mouse::Target::Pane(ActiveSection::List),
+            0,
+            offset,
+            items_len,
+        );
 
         ui::render_scrollbar(frame, left[0], &mut self.state.playlists_scroll_state, &self.theme);
 
@@ -265,7 +274,8 @@ impl App {
         } else {
             // every matching row, not just the windowed ones built above
             let items_len = playlist_tracks.len();
-            let duration = helpers::format_ticks(self.state.current_playlist.run_time_ticks);
+            let duration =
+                helpers::format_ticks(self.playlist_tracks.iter().map(|t| t.run_time_ticks).sum());
 
             let mut header_cells = vec![];
             if self.select.is_active_in(SelectPane::Playlist) {
@@ -350,6 +360,14 @@ impl App {
                 );
             frame.render_widget(Clear, center[0]);
             frame.render_stateful_widget(table, center[0], &mut view_state);
+            let offset = self.state.selected_playlist_track.offset();
+            self.hit_list(
+                center[0],
+                crate::mouse::Target::Pane(ActiveSection::Tracks),
+                1,
+                offset,
+                items_len,
+            );
         }
 
         if self.locally_searching {
@@ -388,7 +406,7 @@ impl App {
             &self.theme,
         );
 
-        self.render_player(frame, &center, large_art);
+        self.render_player(frame, &center, layout);
         self.render_library_right(frame, right);
 
         self.create_popup(frame);
@@ -526,6 +544,9 @@ impl App {
                 }))
                 .await;
             self.renumber_playlist_positions();
+        } else {
+            self.cancel_playlist_edit();
+            self.warn("Could not save the new order");
         }
 
         self.playlist_editing = false;

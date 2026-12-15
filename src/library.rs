@@ -39,7 +39,8 @@ impl App {
     pub fn render_home(&mut self, app_container: Rect, frame: &mut Frame) {
         let is_vertical =
             self.layout_mode.is_vertical(app_container.width, self.vertical_threshold);
-        let large_art = self.preferences.player_layout().large_cover() && !is_vertical;
+        let layout =
+            if is_vertical { PlayerLayout::Compact } else { self.preferences.player_layout() };
         let (left, center, right) = if is_vertical {
             self.build_vertical_chunks(app_container)
         } else {
@@ -56,7 +57,7 @@ impl App {
             _ => {}
         }
         self.render_library_center(frame, &center);
-        self.render_player(frame, &center, large_art);
+        self.render_player(frame, &center, layout);
         self.render_library_right(frame, right);
         self.create_popup(frame);
     }
@@ -118,13 +119,13 @@ impl App {
     /// The stacked layout shared by Library/Albums/Playlists in narrow mode, as the same
     /// (list, tracks + player, lyrics + queue + download) columns `build_horizontal_chunks` gives.
     /// From six rows: [list, tracks, lyrics, queue, download, player]. Lyrics is up to 5 rows
-    /// (or 0 when hidden), download is 3 or 0, player follows the layout. The remaining space is
+    /// (or 0 when hidden), download is 3 or 0, player is compact. The remaining space is
     /// split between list/tracks/queue using the preferred (a, b, c) vertical pane ratios.
     pub(crate) fn build_vertical_chunks(
         &self,
         app_container: Rect,
     ) -> (PaneChunks, PaneChunks, PaneChunks) {
-        let player_height = self.player_height(self.preferences.player_layout().in_strip());
+        let player_height = self.player_height(PlayerLayout::Compact);
         let download_height = if self.download_item.is_some() { 3 } else { 0 };
         let lyrics_height = if self.show_lyrics_panel() {
             // up to 3 lines, fewer when that's all there is (a message counts as one); wrapped
@@ -199,7 +200,6 @@ impl App {
             return whole;
         }
 
-        // built before `cover_art` is borrowed mutably below
         let block = self.pane_block(false).title(self.pane_title("Artwork", false));
         let chunk_area = block.inner(outer_area);
         let resize =
@@ -225,6 +225,7 @@ impl App {
             height: img_area.height,
         };
         frame.render_stateful_widget(StatefulImage::default(), centered, cover_art);
+        self.hit(centered, crate::mouse::Target::PlayerTitle);
 
         layout
     }
@@ -250,7 +251,6 @@ impl App {
         );
 
         // no header: a number beside an artist can only be its album count, and the word
-        // costs more width than the figures
         let count_width = if self.artist_album_count {
             artists.iter().map(|a| helpers::figure_width(a.album_count)).max().unwrap_or(0)
         } else {
@@ -339,6 +339,13 @@ impl App {
             .row_highlight_style(artist_highlight_style);
 
         frame.render_stateful_widget(list, left[0], &mut view_state);
+        self.hit_list(
+            left[0],
+            crate::mouse::Target::Pane(ActiveSection::List),
+            0,
+            self.state.selected_artist.offset(),
+            items_len,
+        );
 
         ui::render_scrollbar(frame, left[0], &mut self.state.artists_scroll_state, &self.theme);
 
@@ -464,22 +471,22 @@ impl App {
         }
 
         let count = if searching { items_len } else { self.albums.len() };
+        let mut back_width = 0;
         let mut album_block = album_block
             .title_alignment(Alignment::Right)
             .title_top(title.left_aligned())
             .title_top(self.pane_count(count, self.album_pane_noun(), focused).right_aligned())
             .title_position(TitlePosition::Bottom);
         if let Some(facet) = &self.state.album_facet {
-            album_block = album_block.title_bottom(
-                Line::from(vec![
-                    format!(" Back to {} ", facet.view().name().to_lowercase())
-                        .fg(self.theme.resolve(&self.theme.section_title)),
-                    format!("{} ", self.key_hint(&Action::Cancel, "<Esc>"))
-                        .fg(self.theme.primary_color)
-                        .bold(),
-                ])
-                .centered(),
-            );
+            let back = Line::from(vec![
+                format!(" Back to {} ", facet.view().name().to_lowercase())
+                    .fg(self.theme.resolve(&self.theme.section_title)),
+                format!("{} ", self.key_hint(&Action::Cancel, "<Esc>"))
+                    .fg(self.theme.primary_color)
+                    .bold(),
+            ]);
+            back_width = back.width();
+            album_block = album_block.title_bottom(back.centered());
         }
 
         let mut widths = vec![Constraint::Percentage(100)];
@@ -503,6 +510,23 @@ impl App {
         }
 
         frame.render_stateful_widget(list, left[0], &mut view_state);
+        let offset = self.state.selected_album.offset();
+        self.hit_list(
+            left[0],
+            crate::mouse::Target::Pane(ActiveSection::List),
+            group_view as u16,
+            offset,
+            items_len,
+        );
+        if back_width > 0 {
+            // centred between the corners, as ratatui places it
+            let area = left[0];
+            let inner = area.width.saturating_sub(2) as usize;
+            let start = 1 + inner.saturating_sub(back_width) / 2;
+            let row =
+                Rect::new(area.x, area.bottom().saturating_sub(1), area.width.saturating_sub(1), 1);
+            self.hit_span(row, start, back_width, crate::mouse::Target::FacetBack);
+        }
 
         ui::render_scrollbar(frame, left[0], &mut self.state.albums_scroll_state, &self.theme);
 
@@ -600,6 +624,9 @@ impl App {
                 ui::render_scrollbar(frame, right[0], &mut lyrics_scroll_state, &self.theme);
             }
         }
+        if show_panel && has_lyrics {
+            self.hit_list(right[0], crate::mouse::Target::Pane(ActiveSection::Lyrics), 0, 0, 0);
+        }
         self.render_library_queue(frame, right[1]);
         self.render_download_bar(frame, right[2]);
     }
@@ -613,6 +640,9 @@ impl App {
 
         let current = self.state.current_playback_state.current_index;
         let auto_scroll = self.state.active_section != ActiveSection::Queue;
+        if auto_scroll && !self.state.selected_queue_item_manual_override {
+            self.state.selected_queue_item.select(Some(current));
+        }
 
         let offset = if !auto_scroll {
             // ratatui only sees a slice now, so it can't follow the cursor for us
@@ -764,6 +794,7 @@ impl App {
                 .map(|s| s - start),
         );
         frame.render_stateful_widget(list, area, &mut view_state);
+        self.hit_list(area, crate::mouse::Target::Pane(ActiveSection::Queue), 0, start, total);
 
         let position = if auto_scroll {
             current
@@ -1291,6 +1322,13 @@ impl App {
 
         frame.render_widget(Clear, center[0]);
         frame.render_stateful_widget(table, center[0], &mut view_state);
+        self.hit_list(
+            center[0],
+            crate::mouse::Target::Pane(ActiveSection::Tracks),
+            1,
+            self.state.selected_track.offset(),
+            rows.len(),
+        );
 
         Self::render_rule_gaps(
             frame,
@@ -1575,6 +1613,14 @@ impl App {
 
         frame.render_widget(Clear, center[0]);
         frame.render_stateful_widget(table, center[0], &mut view_state);
+        let offset = self.state.selected_album_track.offset();
+        self.hit_list(
+            center[0],
+            crate::mouse::Target::Pane(ActiveSection::Tracks),
+            1,
+            offset,
+            items_len,
+        );
     }
 
     pub(crate) fn track_select_instructions<'a>(&self, pane: SelectPane) -> Line<'a> {
@@ -1692,12 +1738,12 @@ impl App {
         &mut self,
         frame: &mut Frame,
         center: &std::rc::Rc<[Rect]>,
-        large_art: bool,
+        layout: PlayerLayout,
     ) {
-        if !large_art && self.preferences.player_layout().in_strip() == PlayerLayout::Medium {
+        if layout == PlayerLayout::Medium {
             return self.render_player_medium(frame, center[1]);
         }
-        let with_cover = self.cover_art.is_some() && !large_art;
+        let with_cover = self.cover_art.is_some() && !layout.large_cover();
         let block = Block::default()
             .borders(Borders::ALL)
             .border_type(self.border_type)
@@ -1733,6 +1779,7 @@ impl App {
                     height: size.height,
                 };
                 frame.render_stateful_widget(StatefulImage::default(), centered, art);
+                self.hit(centered, crate::mouse::Target::PlayerTitle);
             }
         }
 
@@ -1767,6 +1814,8 @@ impl App {
             },
             song.name.as_str().fg(self.theme.resolve(&self.theme.foreground)).bold(),
         ];
+        let title_width: usize = title.iter().map(Span::width).sum();
+        let album_width = Span::raw(song.album.as_str()).width();
         let mut album = vec![song.album.as_str().fg(dim)];
         if song.production_year > 0 {
             album.push(format!(" {} {}", self.symbols.dot, song.production_year).fg(dim));
@@ -1776,9 +1825,16 @@ impl App {
             song.artists.join(", ").fg(self.theme.resolve(&self.theme.foreground)),
         ]);
 
+        self.hit_span(title_row, 0, title_width, crate::mouse::Target::PlayerTitle);
         if !album_own_row {
             title.push(" — ".fg(dim));
             title.append(&mut album);
+            self.hit_span(
+                title_row,
+                title_width + 3,
+                album_width,
+                crate::mouse::Target::PlayerAlbum,
+            );
         }
         frame.render_widget(
             Paragraph::new(Self::ellipsize(Line::from(title).into(), width)),
@@ -1814,6 +1870,12 @@ impl App {
             )),
             line[0],
         );
+        if album_own_row {
+            self.hit_artists(artists_row, &song.artists);
+            self.hit_span(line[0], 0, album_width, crate::mouse::Target::PlayerAlbum);
+        } else {
+            self.hit_artists(line[0], &song.artists);
+        }
         frame.render_widget(
             Paragraph::new(Self::ellipsize(metadata.into(), metadata_width)).right_aligned(),
             line[1],
@@ -1857,6 +1919,7 @@ impl App {
                     height: size.height,
                 };
                 frame.render_stateful_widget(StatefulImage::default(), centered, art);
+                self.hit(centered, crate::mouse::Target::PlayerTitle);
             }
         }
 
@@ -1884,9 +1947,17 @@ impl App {
                 Span::default()
             },
             song.name.as_str().fg(self.theme.resolve(&self.theme.foreground)).bold(),
-            " — ".fg(dim),
-            song.album.as_str().fg(dim),
         ];
+        let title_width: usize = title.iter().map(Span::width).sum();
+        self.hit_span(title_row, 0, title_width, crate::mouse::Target::PlayerTitle);
+        self.hit_span(
+            title_row,
+            title_width + 3,
+            Span::raw(song.album.as_str()).width(),
+            crate::mouse::Target::PlayerAlbum,
+        );
+        self.hit_artists(artists_row, &song.artists);
+        title.extend([" — ".fg(dim), song.album.as_str().fg(dim)]);
         if song.production_year > 0 {
             title.push(format!(" {} {}", self.symbols.dot, song.production_year).fg(dim));
         }
@@ -1908,6 +1979,25 @@ impl App {
             Paragraph::new(Self::ellipsize(metadata.into(), width)).centered(),
             metadata_row,
         );
+    }
+
+    /// Click target over `width` cells from `start` in a one-line `row`, clipped to it
+    fn hit_span(&self, row: Rect, start: usize, width: usize, target: crate::mouse::Target) {
+        let x = row.x as usize + start;
+        let end = (x + width).min(row.right() as usize);
+        if x < end {
+            self.hit(Rect::new(x as u16, row.y, (end - x) as u16, 1), target);
+        }
+    }
+
+    /// One target per name of a `{separator} a, b, c` artists line
+    fn hit_artists(&self, row: Rect, artists: &[String]) {
+        let mut x = Span::raw(format!("{} ", self.symbols.separator)).width();
+        for (i, name) in artists.iter().enumerate().take(u8::MAX as usize) {
+            let width = Span::raw(name.as_str()).width();
+            self.hit_span(row, x, width, crate::mouse::Target::PlayerArtist(i as u8));
+            x += width + 2;
+        }
     }
 
     fn nothing_playing(&self) -> bool {
@@ -1988,6 +2078,8 @@ impl App {
         .split(area);
 
         frame.render_widget(Paragraph::new(glyph.fg(fg)), columns[0]);
+        self.hit(columns[0], crate::mouse::Target::PlayPause);
+        self.hit(columns[4], crate::mouse::Target::Seek);
         frame.render_widget(Paragraph::new(percent.fg(fg)).right_aligned(), columns[2]);
         frame.render_widget(Paragraph::new(clock).right_aligned(), columns[6]);
         let bar_area = columns[4];
