@@ -54,7 +54,11 @@ pub struct MouseState {
 ///
 pub fn set_pointer(pointer: bool) {
     use std::io::Write;
-    let shape = if pointer { "pointer" } else { "default" };
+    let shape = match pointer {
+        true if App::is_iterm2() => "hand2",
+        true => "pointer",
+        false => "default",
+    };
     let mut out = stdout();
     let _ = write!(out, "\x1b]22;{}\x1b\\", shape);
     let _ = out.flush();
