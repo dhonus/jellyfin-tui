@@ -667,12 +667,7 @@ impl App {
                 let is_vertical =
                     self.layout_mode.is_vertical(self.last_term_size.0, self.vertical_threshold);
                 if is_vertical == height {
-                    self.preferences.widen_current_pane(
-                        &self.state.active_section,
-                        grow,
-                        height,
-                        self.last_term_size.0,
-                    )
+                    self.resize_pane(self.state.active_section, grow, height);
                 }
             }
             Action::Next => self.next().await,
@@ -1153,6 +1148,29 @@ impl App {
         };
         cursor.select(Some(index));
         *scroll = scroll.content_length(len).position(index);
+    }
+
+    /// One keyboard resize step. False at a limit.
+    pub(crate) fn resize_step(
+        &mut self,
+        section: ActiveSection,
+        grow: bool,
+        vertical: bool,
+    ) -> bool {
+        let p = &mut self.preferences;
+        let before = (p.horizontal_pane_ratios, p.vertical_pane_ratios);
+        p.widen_current_pane(&section, grow, vertical, self.last_term_size.0);
+        before != (p.horizontal_pane_ratios, p.vertical_pane_ratios)
+    }
+
+    /// Stacked, a ratio point is usually less than a row, so step until a pane moves.
+    fn resize_pane(&mut self, section: ActiveSection, grow: bool, vertical: bool) {
+        let container = self.mouse.container();
+        let before = self.build_vertical_chunks(container);
+        while self.resize_step(section, grow, vertical)
+            && vertical
+            && self.build_vertical_chunks(container) == before
+        {}
     }
 
     fn cycle_section(&mut self, forwards: bool) {

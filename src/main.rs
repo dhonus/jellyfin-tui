@@ -187,7 +187,7 @@ async fn main() {
             let _ = disable_raw_mode();
             let _ = execute!(stdout(), PopKeyboardEnhancementFlags);
             if app.mouse.enabled {
-                mouse::set_pointer(false);
+                mouse::set_pointer(mouse::Pointer::Default);
                 let _ = execute!(stdout(), DisableMouseCapture);
             }
             let _ = execute!(stdout(), LeaveAlternateScreen);

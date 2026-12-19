@@ -408,6 +408,7 @@ impl App {
 
         self.render_player(frame, &center, layout);
         self.render_library_right(frame, right);
+        self.hit_borders(app_container, is_vertical);
 
         self.create_popup(frame);
     }
