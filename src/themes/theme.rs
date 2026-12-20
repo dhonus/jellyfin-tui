@@ -379,14 +379,14 @@ impl Theme {
 
             foreground: AutoColor::Fixed(Color::Rgb(30, 30, 30)),
             foreground_secondary: AutoColor::Fixed(Color::Rgb(80, 80, 80)),
-            foreground_dim: AutoColor::Fixed(Color::Rgb(150, 155, 165)),
-            foreground_disabled: AutoColor::Fixed(Color::Rgb(185, 190, 200)),
+            foreground_dim: AutoColor::Fixed(Color::Rgb(0x70, 0x70, 0x70)), // #707070
+            foreground_disabled: AutoColor::Fixed(Color::Rgb(0xa8, 0xa8, 0xa8)), // #a8a8a8
 
             section_title: AutoColor::Fixed(Color::Rgb(20, 20, 20)),
 
             accent: AutoColor::Fixed(Color::Rgb(100, 100, 100)), // mid-gray
 
-            border: AutoColor::Fixed(Color::Rgb(226, 226, 226)), // bg-20
+            border: AutoColor::Fixed(Color::Rgb(0xd0, 0xd0, 0xd0)), // #d0d0d0
             border_focused: AutoColor::Auto,
 
             selected_active_background: AutoColor::Fixed(Color::Rgb(220, 220, 220)), // bg-18
@@ -435,7 +435,7 @@ impl Theme {
         t.name = "Tinted Light".to_string();
         t.tint_strength = 0.06;
         t.background = Some(AutoColor::Tinted(Color::Rgb(246, 246, 244)));
-        t.border = AutoColor::Tinted(Color::Rgb(226, 226, 226));
+        t.border = AutoColor::Tinted(Color::Rgb(208, 208, 208));
         t.selected_active_background = AutoColor::Tinted(Color::Rgb(220, 220, 220));
         t.selected_inactive_background = AutoColor::Tinted(Color::Rgb(236, 236, 236));
         t.album_header_background = Some(AutoColor::Tinted(Color::Rgb(241, 241, 239)));
@@ -452,7 +452,6 @@ impl Theme {
         let bg_soft = AutoColor::Fixed(Color::Rgb(0x32, 0x30, 0x2f)); // #32302f
         let fg = AutoColor::Fixed(Color::Rgb(0xeb, 0xdb, 0xb2)); // #ebdbb2
         let fg_dim = AutoColor::Fixed(Color::Rgb(0x7c, 0x6f, 0x64));
-        let fg_dark = AutoColor::Fixed(Color::Rgb(0x3c, 0x38, 0x36)); // #3c3836
 
         let blue = AutoColor::Fixed(Color::Rgb(0x83, 0xa5, 0x98)); // #83a598
         let green = AutoColor::Fixed(Color::Rgb(0xb8, 0xbb, 0x26));
@@ -463,27 +462,27 @@ impl Theme {
             primary_color: Color::Rgb(0x83, 0xa5, 0x98),
             background: Some(bg),
             foreground: AutoColor::Fixed(Color::Rgb(235, 219, 178)),
-            foreground_secondary: AutoColor::Fixed(Color::Rgb(219, 209, 180)),
-            foreground_dim: AutoColor::Fixed(Color::Rgb(140, 120, 110)),
-            foreground_disabled: AutoColor::Fixed(Color::Rgb(110, 100, 95)),
+            foreground_secondary: AutoColor::Fixed(Color::Rgb(0xd5, 0xc4, 0xa1)), // #d5c4a1
+            foreground_dim: AutoColor::Fixed(Color::Rgb(0x92, 0x83, 0x74)),       // #928374
+            foreground_disabled: AutoColor::Fixed(Color::Rgb(0x7c, 0x6f, 0x64)),  // #7c6f64
             section_title: fg,
             accent: blue,
-            border: AutoColor::Fixed(Color::Rgb(68, 62, 55)), // bg+20 (warm)
+            border: AutoColor::Fixed(Color::Rgb(0x3c, 0x38, 0x36)), // #3c3836
             border_focused: AutoColor::Auto,
 
-            selected_active_background: AutoColor::Fixed(Color::Rgb(230, 215, 175)),
-            selected_active_foreground: AutoColor::Fixed(Color::Rgb(40, 35, 30)),
-            selected_inactive_background: AutoColor::Fixed(Color::Rgb(72, 65, 59)), // bg+18
+            selected_active_background: AutoColor::Fixed(Color::Rgb(0xeb, 0xdb, 0xb2)), // #ebdbb2
+            selected_active_foreground: AutoColor::Fixed(Color::Rgb(0x28, 0x28, 0x28)), // #282828
+            selected_inactive_background: AutoColor::Fixed(Color::Rgb(0x3c, 0x38, 0x36)), // #3c3836
             selected_inactive_foreground: AutoColor::Fixed(Color::Rgb(0xeb, 0xdb, 0xb2)),
 
             scrollbar_thumb: fg_dim,
             scrollbar_track: bg_soft,
             progress_fill: green,
-            progress_buffered: Some(AutoColor::Fixed(Color::Rgb(103, 102, 48))),
-            progress_track: fg_dark,
+            progress_buffered: Some(AutoColor::Fixed(Color::Rgb(0x66, 0x5c, 0x54))), // #665c54
+            progress_track: AutoColor::Fixed(Color::Rgb(0x3c, 0x38, 0x36)),          // #3c3836
             tab_active_foreground: fg,
             tab_inactive_foreground: fg_dim,
-            album_header_background: Some(bg_soft),
+            album_header_background: Some(AutoColor::Fixed(Color::Rgb(0x32, 0x30, 0x2f))), // #32302f
             album_header_foreground: fg,
 
             ..Default::default()
@@ -495,13 +494,11 @@ impl Theme {
         let bg_soft = AutoColor::Fixed(Color::Rgb(0xf2, 0xe5, 0xbc)); // #f2e5bc
         let bg_hl = AutoColor::Fixed(Color::Rgb(0xeb, 0xdb, 0xb2)); // #ebdbb2
         let fg = AutoColor::Fixed(Color::Rgb(0x3c, 0x38, 0x36)); // #3c3836
-        let fg_sec = AutoColor::Fixed(Color::Rgb(120, 110, 100));
         let fg_dim = AutoColor::Fixed(Color::Rgb(0x7c, 0x6f, 0x64)); // #7c6f64
         let fg_light = AutoColor::Fixed(Color::Rgb(0xeb, 0xdb, 0xb2)); // for tracks on light bg
 
         let blue = AutoColor::Fixed(Color::Rgb(0x45, 0x85, 0x88)); // #458588
         let green = AutoColor::Fixed(Color::Rgb(0xb8, 0xbb, 0x26)); // #b8bb26
-        let border_col = AutoColor::Fixed(Color::Rgb(0xbd, 0xae, 0x93)); // #bdae93
 
         Self {
             name: "Gruvbox Light".to_string(),
@@ -509,12 +506,12 @@ impl Theme {
             primary_color: Color::Rgb(0x45, 0x85, 0x88),
             background: Some(bg),
             foreground: fg,
-            foreground_secondary: fg_sec,
-            foreground_disabled: AutoColor::Fixed(Color::Rgb(200, 190, 175)),
+            foreground_secondary: AutoColor::Fixed(Color::Rgb(0x66, 0x5c, 0x54)), // #665c54 fg3
+            foreground_disabled: AutoColor::Fixed(Color::Rgb(0xa8, 0x99, 0x84)),  // #a89984 bg4
             foreground_dim: fg_dim,
             section_title: fg,
             accent: blue,
-            border: border_col,
+            border: AutoColor::Fixed(Color::Rgb(0xd5, 0xc4, 0xa1)), // #d5c4a1 bg2
             border_focused: AutoColor::Auto,
             selected_active_background: bg_hl,
             selected_active_foreground: fg,
@@ -537,21 +534,9 @@ impl Theme {
         let bg = AutoColor::Fixed(Color::Rgb(46, 52, 64)); // #2E3440
         let bg_soft = AutoColor::Fixed(Color::Rgb(59, 66, 82)); // #3B4252
         let fg = AutoColor::Fixed(Color::Rgb(216, 222, 233)); // #D8DEE9
-        let bg3 = Color::Rgb(76, 86, 106); // #4C566A
 
-        let fg_dim = AutoColor::Fixed(Color::Rgb(92, 101, 120)); // #4C566A
-        let border = AutoColor::Fixed(Color::Rgb(53, 59, 75)); // #353B4B
         let accent = AutoColor::Fixed(Color::Rgb(136, 192, 208)); // #88C0D0
 
-        let selected_bg = AutoColor::Fixed(Color::Rgb(201, 208, 221)); // #C9D0DD
-        let selected_fg = AutoColor::Fixed(Color::Rgb(46, 52, 64)); // #2E3440
-        let inactive_sel_bg = AutoColor::Fixed(Color::Rgb(62, 69, 85)); // #3E4555
-        let inactive_sel_fg = AutoColor::Fixed(Color::Rgb(219, 224, 232)); // #DBE0E8
-
-        let fg_secondary = AutoColor::Fixed(Color::Rgb(220, 225, 232)); // #DCE1E8
-        let fg_disabled = AutoColor::Fixed(Color::Rgb(129, 141, 162)); // #818DA2
-
-        let scrollbar_thumb = AutoColor::Fixed(Color::Rgb(120, 131, 151)); // #788397
         let scrollbar_track = bg_soft;
 
         Self {
@@ -561,31 +546,31 @@ impl Theme {
 
             background: Some(bg),
             foreground: fg,
-            foreground_secondary: fg_secondary,
-            foreground_dim: fg_dim,
-            foreground_disabled: fg_disabled,
+            foreground_secondary: AutoColor::Fixed(Color::Rgb(0xd8, 0xde, 0xe9)), // #d8dee9
+            foreground_dim: AutoColor::Fixed(Color::Rgb(0x61, 0x6e, 0x88)),       // #616e88
+            foreground_disabled: AutoColor::Fixed(Color::Rgb(0x4c, 0x56, 0x6a)),  // #4c566a
 
             section_title: fg,
             accent,
-            border,
+            border: AutoColor::Fixed(Color::Rgb(0x3b, 0x42, 0x52)), // #3b4252
             border_focused: AutoColor::Auto,
 
-            selected_active_background: selected_bg,
-            selected_active_foreground: selected_fg,
-            selected_inactive_background: inactive_sel_bg,
-            selected_inactive_foreground: inactive_sel_fg,
+            selected_active_background: AutoColor::Fixed(Color::Rgb(0xd8, 0xde, 0xe9)), // #d8dee9
+            selected_active_foreground: AutoColor::Fixed(Color::Rgb(0x2e, 0x34, 0x40)), // #2e3440
+            selected_inactive_background: AutoColor::Fixed(Color::Rgb(0x43, 0x4c, 0x5e)), // #434c5e
+            selected_inactive_foreground: AutoColor::Fixed(Color::Rgb(0xd8, 0xde, 0xe9)), // #d8dee9
 
-            scrollbar_thumb,
+            scrollbar_thumb: AutoColor::Fixed(Color::Rgb(0x61, 0x6e, 0x88)), // #616e88
             scrollbar_track,
 
             progress_fill: fg,
-            progress_buffered: Some(AutoColor::Fixed(Color::Rgb(125, 134, 150))),
-            progress_track: AutoColor::Fixed(bg3),
+            progress_buffered: Some(AutoColor::Fixed(Color::Rgb(0x4c, 0x56, 0x6a))), // #4c566a
+            progress_track: AutoColor::Fixed(Color::Rgb(0x3b, 0x42, 0x52)),          // #3b4252
 
             tab_active_foreground: fg,
-            tab_inactive_foreground: AutoColor::Fixed(Color::Rgb(224, 228, 237)), // fg_dim
+            tab_inactive_foreground: AutoColor::Fixed(Color::Rgb(0x61, 0x6e, 0x88)), // #616e88
 
-            album_header_background: Some(bg_soft),
+            album_header_background: Some(AutoColor::Fixed(Color::Rgb(0x3b, 0x42, 0x52))), // #3b4252
             album_header_foreground: fg,
 
             ..Default::default()
@@ -600,9 +585,7 @@ impl Theme {
 
         let fg_dim = AutoColor::Fixed(Color::Rgb(82, 95, 116)); // #525F74
         let fg_secondary = AutoColor::Fixed(Color::Rgb(72, 83, 102)); // #485366
-        let fg_disabled = AutoColor::Fixed(Color::Rgb(169, 178, 193)); // #A9B2C1
 
-        let border = AutoColor::Fixed(Color::Rgb(226, 231, 239)); // #E2E7EF
         let accent = AutoColor::Fixed(Color::Rgb(94, 129, 172)); // #5E81AC
 
         let selected_bg = AutoColor::Fixed(Color::Rgb(215, 220, 230)); // #D7DCE6
@@ -622,11 +605,11 @@ impl Theme {
             foreground: fg,
             foreground_secondary: fg_secondary,
             foreground_dim: fg_dim,
-            foreground_disabled: fg_disabled,
+            foreground_disabled: AutoColor::Fixed(Color::Rgb(0x92, 0x9a, 0xaa)), // #929aaa between nord4 and nord3
 
             section_title: fg,
             accent,
-            border,
+            border: AutoColor::Fixed(Color::Rgb(0xc3, 0xca, 0xd6)), // #c3cad6 nord4 toward nord3
             border_focused: AutoColor::Auto,
 
             selected_active_background: selected_bg,
@@ -656,7 +639,6 @@ impl Theme {
         let bg = AutoColor::Fixed(Color::Rgb(30, 30, 46)); // #1e1e2e
         let bg_soft = AutoColor::Fixed(Color::Rgb(49, 50, 68)); // #313244
         let fg = AutoColor::Fixed(Color::Rgb(205, 214, 244)); // #cdd6f4
-        let fg_dim = AutoColor::Fixed(Color::Rgb(151, 159, 188)); // #a1a9c6
         let accent = AutoColor::Fixed(Color::Rgb(137, 180, 250)); // #89b4fa
 
         Self {
@@ -667,30 +649,30 @@ impl Theme {
             background: Some(bg),
 
             foreground: AutoColor::Fixed(Color::Rgb(205, 214, 244)),
-            foreground_secondary: AutoColor::Fixed(Color::Rgb(185, 194, 222)),
-            foreground_dim: AutoColor::Fixed(Color::Rgb(151, 159, 188)),
-            foreground_disabled: AutoColor::Fixed(Color::Rgb(120, 125, 145)),
+            foreground_secondary: AutoColor::Fixed(Color::Rgb(0xba, 0xc2, 0xde)), // #bac2de
+            foreground_dim: AutoColor::Fixed(Color::Rgb(0x93, 0x99, 0xb2)),       // #9399b2
+            foreground_disabled: AutoColor::Fixed(Color::Rgb(0x6c, 0x70, 0x86)),  // #6c7086
             section_title: fg,
             accent,
-            border: AutoColor::Fixed(Color::Rgb(52, 54, 72)), // bg+20
+            border: AutoColor::Fixed(Color::Rgb(0x31, 0x32, 0x44)), // #313244
             border_focused: AutoColor::Auto,
 
-            selected_active_background: AutoColor::Fixed(Color::Rgb(220, 224, 235)),
-            selected_active_foreground: AutoColor::Fixed(Color::Rgb(30, 32, 42)),
-            selected_inactive_background: AutoColor::Fixed(Color::Rgb(70, 72, 90)),
-            selected_inactive_foreground: AutoColor::Fixed(Color::Rgb(220, 224, 235)),
+            selected_active_background: AutoColor::Fixed(Color::Rgb(0xcd, 0xd6, 0xf4)), // #cdd6f4
+            selected_active_foreground: AutoColor::Fixed(Color::Rgb(0x1e, 0x1e, 0x2e)), // #1e1e2e
+            selected_inactive_background: AutoColor::Fixed(Color::Rgb(0x31, 0x32, 0x44)), // #313244
+            selected_inactive_foreground: AutoColor::Fixed(Color::Rgb(0xcd, 0xd6, 0xf4)), // #cdd6f4
 
-            scrollbar_thumb: fg_dim,
+            scrollbar_thumb: AutoColor::Fixed(Color::Rgb(0x93, 0x99, 0xb2)), // #9399b2
             scrollbar_track: bg_soft,
 
             progress_fill: fg,
-            progress_buffered: Some(AutoColor::Fixed(Color::Rgb(104, 107, 130))),
-            progress_track: bg_soft,
+            progress_buffered: Some(AutoColor::Fixed(Color::Rgb(0x58, 0x5b, 0x70))), // #585b70
+            progress_track: AutoColor::Fixed(Color::Rgb(0x31, 0x32, 0x44)),          // #313244
 
             tab_active_foreground: fg,
-            tab_inactive_foreground: fg_dim,
+            tab_inactive_foreground: AutoColor::Fixed(Color::Rgb(0x93, 0x99, 0xb2)), // #9399b2
 
-            album_header_background: Some(bg_soft),
+            album_header_background: Some(AutoColor::Fixed(Color::Rgb(0x18, 0x18, 0x25))), // #181825
             album_header_foreground: fg,
 
             ..Default::default()
@@ -715,11 +697,11 @@ impl Theme {
 
             foreground: AutoColor::Fixed(Color::Rgb(76, 79, 105)),
             foreground_secondary: AutoColor::Fixed(Color::Rgb(92, 95, 118)),
-            foreground_dim: AutoColor::Fixed(Color::Rgb(160, 165, 180)),
-            foreground_disabled: AutoColor::Fixed(Color::Rgb(185, 190, 200)),
+            foreground_dim: AutoColor::Fixed(Color::Rgb(0x6c, 0x6f, 0x85)), // #6c6f85 subtext0
+            foreground_disabled: AutoColor::Fixed(Color::Rgb(0x9c, 0xa0, 0xb0)), // #9ca0b0 overlay0
             section_title: fg,
             accent,
-            border: AutoColor::Fixed(Color::Rgb(219, 222, 232)), // bg-20
+            border: AutoColor::Fixed(Color::Rgb(0xcc, 0xd0, 0xda)), // #ccd0da surface0
             border_focused: AutoColor::Auto,
 
             selected_active_background: AutoColor::Fixed(Color::Rgb(221, 225, 235)), // bg-18
@@ -765,32 +747,32 @@ impl Theme {
             foreground: fg,
             foreground_secondary: fg_sec,
             foreground_dim: fg_dim,
-            foreground_disabled: AutoColor::Fixed(Color::Rgb(115, 121, 148)), // muted text
+            foreground_disabled: AutoColor::Fixed(Color::Rgb(0x73, 0x79, 0x94)), // #737994
 
             section_title: fg,
             accent,
 
-            border: AutoColor::Fixed(Color::Rgb(73, 77, 100)), // bg+~25
+            border: AutoColor::Fixed(Color::Rgb(0x41, 0x45, 0x59)), // #414559
             border_focused: AutoColor::Auto,
 
-            selected_active_background: AutoColor::Fixed(Color::Rgb(198, 208, 245)), // bright selection
-            selected_active_foreground: AutoColor::Fixed(Color::Rgb(48, 50, 66)),    // dark text
+            selected_active_background: AutoColor::Fixed(Color::Rgb(0xc6, 0xd0, 0xf5)), // #c6d0f5
+            selected_active_foreground: AutoColor::Fixed(Color::Rgb(0x30, 0x34, 0x46)), // #303446
 
-            selected_inactive_background: AutoColor::Fixed(Color::Rgb(90, 94, 120)), // muted selection
+            selected_inactive_background: AutoColor::Fixed(Color::Rgb(0x41, 0x45, 0x59)), // #414559
             selected_inactive_foreground: AutoColor::Fixed(Color::Rgb(198, 208, 245)),
 
             scrollbar_thumb: fg_dim,
             scrollbar_track: bg_soft,
 
             progress_fill: fg,
-            progress_buffered: Some(AutoColor::Fixed(Color::Rgb(122, 129, 157))),
+            progress_buffered: Some(AutoColor::Fixed(Color::Rgb(0x62, 0x68, 0x80))), // #626880
             progress_track: bg_hl,
 
             tab_active_foreground: fg,
             tab_inactive_foreground: fg_dim,
 
-            album_header_background: Some(bg_soft),
-            album_header_foreground: fg_sec,
+            album_header_background: Some(AutoColor::Fixed(Color::Rgb(0x29, 0x2c, 0x3c))), // #292c3c
+            album_header_foreground: AutoColor::Fixed(Color::Rgb(0xc6, 0xd0, 0xf5)), // #c6d0f5
 
             ..Default::default()
         }
@@ -802,8 +784,6 @@ impl Theme {
         let bg = AutoColor::Fixed(Color::Rgb(26, 27, 38)); // #1a1b26
         let bg_soft = AutoColor::Fixed(Color::Rgb(36, 40, 59)); // #24283b
         let fg = AutoColor::Fixed(Color::Rgb(192, 202, 245)); // #c0caf5
-        let fg_dim = AutoColor::Fixed(Color::Rgb(140, 150, 210)); // #939dd9
-        let border = AutoColor::Fixed(Color::Rgb(59, 66, 97)); // #3b4261
         let accent = AutoColor::Fixed(Color::Rgb(122, 162, 247)); // #7aa2f7
 
         Self {
@@ -814,31 +794,31 @@ impl Theme {
             background: Some(bg),
 
             foreground: AutoColor::Fixed(Color::Rgb(192, 202, 245)),
-            foreground_secondary: AutoColor::Fixed(Color::Rgb(180, 190, 228)),
-            foreground_dim: AutoColor::Fixed(Color::Rgb(140, 150, 210)),
-            foreground_disabled: AutoColor::Fixed(Color::Rgb(110, 120, 160)),
+            foreground_secondary: AutoColor::Fixed(Color::Rgb(0xa9, 0xb1, 0xd6)), // #a9b1d6
+            foreground_dim: AutoColor::Fixed(Color::Rgb(0x73, 0x7a, 0xa2)),       // #737aa2
+            foreground_disabled: AutoColor::Fixed(Color::Rgb(0x54, 0x5c, 0x7e)),  // #545c7e
 
             section_title: fg,
             accent,
-            border: AutoColor::Fixed(Color::Rgb(46, 48, 70)), // bg+20
+            border: AutoColor::Fixed(Color::Rgb(0x29, 0x2e, 0x42)), // #292e42
             border_focused: AutoColor::Auto,
 
-            selected_active_background: AutoColor::Fixed(Color::Rgb(205, 210, 240)),
-            selected_active_foreground: AutoColor::Fixed(Color::Rgb(30, 32, 45)),
-            selected_inactive_background: AutoColor::Fixed(Color::Rgb(60, 65, 95)),
-            selected_inactive_foreground: AutoColor::Fixed(Color::Rgb(205, 210, 240)),
+            selected_active_background: AutoColor::Fixed(Color::Rgb(0xc0, 0xca, 0xf5)), // #c0caf5
+            selected_active_foreground: AutoColor::Fixed(Color::Rgb(0x1a, 0x1b, 0x26)), // #1a1b26
+            selected_inactive_background: AutoColor::Fixed(Color::Rgb(0x29, 0x2e, 0x42)), // #292e42
+            selected_inactive_foreground: AutoColor::Fixed(Color::Rgb(0xc0, 0xca, 0xf5)), // #c0caf5
 
-            scrollbar_thumb: fg_dim,
+            scrollbar_thumb: AutoColor::Fixed(Color::Rgb(0x73, 0x7a, 0xa2)), // #737aa2
             scrollbar_track: bg_soft,
 
             progress_fill: fg,
-            progress_buffered: Some(AutoColor::Fixed(Color::Rgb(106, 114, 149))),
-            progress_track: border,
+            progress_buffered: Some(AutoColor::Fixed(Color::Rgb(0x56, 0x5f, 0x89))), // #565f89
+            progress_track: AutoColor::Fixed(Color::Rgb(0x29, 0x2e, 0x42)),          // #292e42
 
             tab_active_foreground: fg,
-            tab_inactive_foreground: fg_dim,
+            tab_inactive_foreground: AutoColor::Fixed(Color::Rgb(0x73, 0x7a, 0xa2)), // #737aa2
 
-            album_header_background: Some(bg_soft),
+            album_header_background: Some(AutoColor::Fixed(Color::Rgb(0x16, 0x16, 0x1e))), // #16161e
             album_header_foreground: fg,
 
             ..Default::default()
@@ -863,12 +843,12 @@ impl Theme {
 
             foreground: AutoColor::Fixed(Color::Rgb(31, 35, 53)),
             foreground_secondary: AutoColor::Fixed(Color::Rgb(70, 80, 100)),
-            foreground_dim: AutoColor::Fixed(Color::Rgb(150, 155, 175)),
-            foreground_disabled: AutoColor::Fixed(Color::Rgb(185, 190, 200)),
+            foreground_dim: AutoColor::Fixed(Color::Rgb(0x68, 0x70, 0x9a)), // #68709a dark5
+            foreground_disabled: AutoColor::Fixed(Color::Rgb(0x89, 0x90, 0xb3)), // #8990b3 dark3
 
             section_title: fg,
             accent,
-            border: AutoColor::Fixed(Color::Rgb(205, 207, 215)), // bg-20
+            border: AutoColor::Fixed(Color::Rgb(0xa8, 0xae, 0xcb)), // #a8aecb fg_gutter
             border_focused: AutoColor::Auto,
 
             selected_active_background: AutoColor::Fixed(Color::Rgb(207, 209, 217)), // bg-18
@@ -901,15 +881,9 @@ impl Theme {
 
         let fg = AutoColor::Fixed(Color::Rgb(220, 215, 186)); // #DCD7BA
         let fg_sec = AutoColor::Fixed(Color::Rgb(200, 192, 147)); // #C8C093
-        let fg_dim = AutoColor::Fixed(Color::Rgb(150, 148, 122)); // #96947A (correct)
-        let fg_disabled = AutoColor::Fixed(Color::Rgb(122, 119, 99)); // derived
 
-        let border = AutoColor::Fixed(Color::Rgb(84, 84, 109)); // #54546D
         let accent = AutoColor::Fixed(Color::Rgb(126, 156, 216)); // #7E9CD8
 
-        let selected_bg = AutoColor::Fixed(Color::Rgb(74, 74, 89)); // derived from bg3 blend
-        let selected_fg = AutoColor::Fixed(Color::Rgb(220, 215, 186));
-        let inactive_sel_bg = AutoColor::Fixed(Color::Rgb(47, 47, 66)); // corrected — no yellow
         let inactive_sel_fg = AutoColor::Fixed(Color::Rgb(220, 215, 186));
 
         Self {
@@ -920,27 +894,27 @@ impl Theme {
             background: Some(bg),
             foreground: fg,
             foreground_secondary: fg_sec,
-            foreground_dim: fg_dim,
-            foreground_disabled: fg_disabled,
+            foreground_dim: AutoColor::Fixed(Color::Rgb(0x72, 0x71, 0x69)), // #727169
+            foreground_disabled: AutoColor::Fixed(Color::Rgb(0x54, 0x54, 0x6d)), // #54546d
 
             section_title: AutoColor::Fixed(Color::Rgb(220, 215, 186)),
             accent,
-            border,
+            border: AutoColor::Fixed(Color::Rgb(0x36, 0x36, 0x46)), // #363646
             border_focused: AutoColor::Auto,
 
-            selected_active_background: selected_bg,
-            selected_active_foreground: selected_fg,
-            selected_inactive_background: inactive_sel_bg,
+            selected_active_background: AutoColor::Fixed(Color::Rgb(0xdc, 0xd7, 0xba)), // #dcd7ba
+            selected_active_foreground: AutoColor::Fixed(Color::Rgb(0x1f, 0x1f, 0x28)), // #1f1f28
+            selected_inactive_background: AutoColor::Fixed(Color::Rgb(0x36, 0x36, 0x46)), // #363646
             selected_inactive_foreground: inactive_sel_fg,
 
-            scrollbar_thumb: AutoColor::Fixed(Color::Rgb(150, 148, 122)),
+            scrollbar_thumb: AutoColor::Fixed(Color::Rgb(0x72, 0x71, 0x69)), // #727169
             scrollbar_track: bg_soft,
             progress_fill: AutoColor::Fixed(Color::Rgb(220, 215, 186)),
-            progress_buffered: Some(AutoColor::Fixed(Color::Rgb(132, 130, 136))),
-            progress_track: border,
+            progress_buffered: Some(AutoColor::Fixed(Color::Rgb(0x54, 0x54, 0x6d))), // #54546d
+            progress_track: AutoColor::Fixed(Color::Rgb(0x36, 0x36, 0x46)),          // #363646
 
             tab_active_foreground: AutoColor::Fixed(Color::Rgb(220, 215, 186)),
-            tab_inactive_foreground: AutoColor::Fixed(Color::Rgb(150, 148, 122)),
+            tab_inactive_foreground: AutoColor::Fixed(Color::Rgb(0x72, 0x71, 0x69)), // #727169
 
             album_header_background: Some(bg_soft),
             album_header_foreground: AutoColor::Fixed(Color::Rgb(220, 215, 186)),
@@ -956,8 +930,6 @@ impl Theme {
 
         let fg = AutoColor::Fixed(Color::Rgb(84, 84, 100)); // #545464
         let fg_sec = AutoColor::Fixed(Color::Rgb(110, 110, 126)); // #6E6E7E
-        let fg_dim = AutoColor::Fixed(Color::Rgb(138, 138, 154)); // corrected #8A8A9A
-        let fg_disabled = AutoColor::Fixed(Color::Rgb(180, 180, 190));
 
         let border = AutoColor::Fixed(Color::Rgb(197, 201, 197)); // #C5C9C5
         let accent = AutoColor::Fixed(Color::Rgb(106, 140, 188)); // #6A8CBC
@@ -965,7 +937,6 @@ impl Theme {
         let selected_bg = AutoColor::Fixed(Color::Rgb(225, 218, 163)); // derived
         let selected_fg = AutoColor::Fixed(Color::Rgb(84, 84, 100));
         let inactive_sel_bg = AutoColor::Fixed(Color::Rgb(231, 225, 173));
-        let inactive_sel_fg = fg_dim;
 
         Self {
             name: "Kanagawa Lotus".into(),
@@ -975,8 +946,8 @@ impl Theme {
             background: Some(bg),
             foreground: fg,
             foreground_secondary: fg_sec,
-            foreground_dim: AutoColor::Fixed(Color::Rgb(138, 138, 154)),
-            foreground_disabled: fg_disabled,
+            foreground_dim: AutoColor::Fixed(Color::Rgb(0x71, 0x6e, 0x61)), // #716e61 lotusGray2
+            foreground_disabled: AutoColor::Fixed(Color::Rgb(0xa0, 0x9c, 0xac)), // #a09cac lotusViolet1
 
             section_title: AutoColor::Fixed(Color::Rgb(84, 84, 100)),
             accent,
@@ -986,9 +957,9 @@ impl Theme {
             selected_active_background: selected_bg,
             selected_active_foreground: selected_fg,
             selected_inactive_background: inactive_sel_bg,
-            selected_inactive_foreground: inactive_sel_fg,
+            selected_inactive_foreground: AutoColor::Fixed(Color::Rgb(0x71, 0x6e, 0x61)), // #716e61 lotusGray2
 
-            scrollbar_thumb: AutoColor::Fixed(Color::Rgb(138, 138, 154)),
+            scrollbar_thumb: AutoColor::Fixed(Color::Rgb(0x71, 0x6e, 0x61)), // #716e61 lotusGray2
             scrollbar_track: bg_soft,
             progress_fill: AutoColor::Fixed(Color::Rgb(84, 84, 100)),
             progress_buffered: Some(AutoColor::Fixed(Color::Rgb(173, 168, 144))),
@@ -1065,11 +1036,11 @@ impl Theme {
             background: Some(bg),
             foreground: AutoColor::Fixed(Color::Rgb(36, 41, 47)),
             foreground_secondary: AutoColor::Fixed(Color::Rgb(66, 72, 82)),
-            foreground_dim: AutoColor::Fixed(Color::Rgb(175, 184, 193)),
-            foreground_disabled: AutoColor::Fixed(Color::Rgb(199, 208, 216)),
+            foreground_dim: AutoColor::Fixed(Color::Rgb(0x6e, 0x77, 0x81)), // #6e7781 fg.subtle
+            foreground_disabled: AutoColor::Fixed(Color::Rgb(0x8c, 0x95, 0x9f)), // #8c959f
             section_title: fg,
             accent,
-            border: AutoColor::Fixed(Color::Rgb(226, 229, 234)), // bg-20
+            border: AutoColor::Fixed(Color::Rgb(0xd0, 0xd7, 0xde)), // #d0d7de border.default
             border_focused: AutoColor::Auto,
             selected_active_background: AutoColor::Fixed(Color::Rgb(232, 236, 240)), // bg-18
             selected_active_foreground: fg,
@@ -1150,8 +1121,8 @@ impl Theme {
             background: Some(bg),
             foreground: AutoColor::Fixed(Color::Rgb(17, 17, 17)),
             foreground_secondary: AutoColor::Fixed(Color::Rgb(60, 60, 60)),
-            foreground_dim: AutoColor::Fixed(Color::Rgb(160, 160, 160)),
-            foreground_disabled: AutoColor::Fixed(Color::Rgb(200, 200, 200)),
+            foreground_dim: AutoColor::Fixed(Color::Rgb(0x76, 0x76, 0x76)), // #767676
+            foreground_disabled: AutoColor::Fixed(Color::Rgb(0xa8, 0xa8, 0xa8)), // #a8a8a8
             section_title: fg,
             accent,
             border,
@@ -1200,13 +1171,13 @@ impl Theme {
             section_title: fg,
             accent: purple,
 
-            border: AutoColor::Fixed(Color::Rgb(0x3f, 0x42, 0x55)),
+            border: AutoColor::Fixed(Color::Rgb(0x44, 0x47, 0x5a)), // #44475a
             border_focused: AutoColor::Auto,
 
             selected_active_background: AutoColor::Fixed(Color::Rgb(0xf8, 0xf8, 0xf2)),
             selected_active_foreground: AutoColor::Fixed(Color::Rgb(0x28, 0x2a, 0x36)),
 
-            selected_inactive_background: bg_soft,
+            selected_inactive_background: AutoColor::Fixed(Color::Rgb(0x44, 0x47, 0x5a)), // #44475a
             selected_inactive_foreground: fg,
 
             scrollbar_thumb: fg_dim,
@@ -1219,7 +1190,7 @@ impl Theme {
             tab_active_foreground: fg,
             tab_inactive_foreground: fg_dim,
 
-            album_header_background: Some(bg_soft),
+            album_header_background: Some(AutoColor::Fixed(Color::Rgb(0x21, 0x22, 0x2c))), // #21222c
             album_header_foreground: fg,
 
             ..Default::default()
