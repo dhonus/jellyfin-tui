@@ -361,8 +361,8 @@ impl App {
         };
         self.mouse.wheel = Some((now, up, streak, target));
         let steps = match streak {
-            0..=4 => 1,
-            5..=11 => 2,
+            0..=10 => 1,
+            11..=20 => 2,
             _ => 3,
         };
         Some((target, steps))
