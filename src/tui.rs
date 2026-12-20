@@ -282,6 +282,8 @@ pub struct App {
     /// Round the corners of cover art.
     pub(crate) rounded_art: bool,
     overlay_was_up: bool,
+    /// Flipped as an overlay closes, so the covers' first cells differ and are sent again.
+    pub(crate) covers_flipped: bool,
 
     pub original_artists: Vec<Artist>,     // all artists
     pub original_albums: Vec<Album>,       // all albums
@@ -586,6 +588,7 @@ impl App {
             border_type: BorderType::default(),
             rounded_art: true,
             overlay_was_up: false,
+            covers_flipped: false,
 
             original_artists,
             original_albums,
@@ -2167,6 +2170,14 @@ impl App {
         {
             self.cover_art_fitted = None;
             self.album_covers.refit();
+        } else if self.overlay_was_up
+            && !overlay_up
+            && self.picker.as_ref().is_some_and(|p| {
+                matches!(p.protocol_type(), ProtocolType::Iterm2 | ProtocolType::Sixel)
+            })
+        {
+            // these encode the same bytes again, so the cell itself has to change
+            self.covers_flipped = !self.covers_flipped;
         }
         self.overlay_was_up = overlay_up;
         if let Some(background) = self.theme.resolve_opt(&self.theme.background) {

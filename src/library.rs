@@ -1407,6 +1407,9 @@ impl App {
                 cover,
                 image,
             );
+            if self.covers_flipped {
+                frame.buffer_mut()[cover.as_position()].modifier.insert(Modifier::DIM);
+            }
         }
     }
 
