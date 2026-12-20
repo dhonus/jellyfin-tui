@@ -152,43 +152,27 @@ impl App {
         }
     }
 
+    fn stacked(&self) -> bool {
+        self.layout_mode.is_vertical(self.mouse.container().width, self.vertical_threshold)
+    }
+
     fn border_edge(&self, container: Rect, vertical: bool, index: u8) -> u16 {
         if vertical {
-            let (_, center, _) = self.build_vertical_chunks(container);
-            if index == 0 {
-                center[0].y
-            } else {
-                center[0].bottom()
-            }
+            let tracks = self.build_vertical_chunks(container).1[0];
+            [tracks.y, tracks.bottom()][index as usize]
         } else {
             let widths = self.preferences.horizontal_pane_widths(container.width);
-            container.x + widths[0] + if index == 0 { 0 } else { widths[1] }
+            container.x + widths[..=index as usize].iter().sum::<u16>()
         }
     }
 
     fn drag_border(&mut self, index: u8, pos: Position) {
-        let container = self.mouse.container.get();
-        let vertical = self.layout_mode.is_vertical(container.width, self.vertical_threshold);
+        let (container, vertical) = (self.mouse.container(), self.stacked());
         let target = if vertical { pos.y } else { pos.x };
-        // the pane before the boundary: growing it moves the boundary right or down
-        let section = if index == 0 { ActiveSection::List } else { ActiveSection::Tracks };
-        for _ in 0..200 {
-            let edge = self.border_edge(container, vertical, index);
-            // the mouse may sit on either border line
-            let grow = match target {
-                t if t > edge => true,
-                t if t + 1 < edge => false,
-                _ => break,
-            };
-            if !self.resize_pane(section, grow, vertical) {
-                break;
-            }
-            let moved = self.border_edge(container, vertical, index);
-            // stuck at a minimum, or stepped past the mouse
-            if moved == edge || (grow && moved >= target) || (!grow && moved <= target + 1) {
-                break;
-            }
-        }
+        let section = [ActiveSection::List, ActiveSection::Tracks][index as usize];
+        let edge = |app: &Self| app.border_edge(container, vertical, index);
+        while edge(self) < target && self.resize_step(section, true, vertical) {}
+        while edge(self) > target + 1 && self.resize_step(section, false, vertical) {}
         self.dirty = true;
     }
 
@@ -224,19 +208,15 @@ impl App {
         }
 
         if ev.kind == MouseEventKind::Moved {
-            let container = self.mouse.container.get();
-            let vertical = self.layout_mode.is_vertical(container.width, self.vertical_threshold);
-            // the hand over anything a click acts on, arrows over the pane borders
-            let actionable = |h: &Hit| match h.target {
-                Target::Pane(_) | Target::Search(_) | Target::Popup => row.is_some(),
-                Target::Volume => false,
-                _ => true,
-            };
-            let pointer = match hit {
-                Some(Hit { target: Target::Border(_), .. }) if vertical => Pointer::ResizeRows,
-                Some(Hit { target: Target::Border(_), .. }) => Pointer::ResizeColumns,
-                Some(h) if actionable(&h) => Pointer::Hand,
-                _ => Pointer::Default,
+            // arrows over the pane borders, the hand over anything a click acts on
+            let pointer = match hit.map(|h| h.target) {
+                Some(Target::Border(_)) if self.stacked() => Pointer::ResizeRows,
+                Some(Target::Border(_)) => Pointer::ResizeColumns,
+                Some(Target::Pane(_) | Target::Search(_) | Target::Popup) if row.is_none() => {
+                    Pointer::Default
+                }
+                None | Some(Target::Volume) => Pointer::Default,
+                Some(_) => Pointer::Hand,
             };
             if pointer != self.mouse.pointer {
                 self.mouse.pointer = pointer;
