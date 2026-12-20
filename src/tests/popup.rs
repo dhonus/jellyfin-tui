@@ -103,6 +103,7 @@ fn every_root_menu_offers_a_multi_action() {
                 album_covers: false,
                 album_cover_rows: 4,
                 album_dividers: false,
+                album_header_background: false,
             },
         ),
         (
@@ -180,6 +181,7 @@ fn a_live_selection_filters_a_root_to_its_multi_actions() {
         album_covers: false,
         album_cover_rows: 4,
         album_dividers: false,
+        album_header_background: false,
     };
 
     let shown = filter_options(root.options(&symbols), &root, false, true);
@@ -337,6 +339,7 @@ fn discography_popup(header: bool) -> PopupMenu {
         album_covers: false,
         album_cover_rows: 4,
         album_dividers: false,
+        album_header_background: false,
     }
 }
 
@@ -385,6 +388,7 @@ fn the_album_toggles_show_their_state_as_a_dot() {
             album_covers: on,
             album_cover_rows: 4,
             album_dividers: !on,
+            album_header_background: on,
         };
         let rows = menu.options(&symbols);
         let label = |is: fn(&PopupCommand) -> bool| {
@@ -398,6 +402,10 @@ fn the_album_toggles_show_their_state_as_a_dot() {
         assert_eq!(
             label(|c| matches!(c, PopupCommand::ToggleAlbumDividers)),
             format!("{other} Album dividers")
+        );
+        assert_eq!(
+            label(|c| matches!(c, PopupCommand::ToggleAlbumHeaderBackground)),
+            format!("{dot} Album header background")
         );
     }
 }

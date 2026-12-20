@@ -362,7 +362,7 @@ impl Theme {
             tab_active_foreground: AutoColor::Fixed(Color::White),
             tab_inactive_foreground: AutoColor::Fixed(Color::Rgb(100, 100, 100)),
 
-            album_header_background: None,
+            album_header_background: Some(AutoColor::Fixed(Color::Indexed(234))),
             album_header_foreground: AutoColor::Fixed(Color::White),
 
             ..Default::default()
@@ -404,7 +404,7 @@ impl Theme {
             tab_active_foreground: AutoColor::Fixed(Color::Rgb(25, 25, 25)), // near black
             tab_inactive_foreground: AutoColor::Fixed(Color::Rgb(120, 120, 120)), // mid gray
 
-            album_header_background: None,
+            album_header_background: Some(AutoColor::Fixed(Color::Rgb(241, 241, 239))),
             album_header_foreground: AutoColor::Fixed(Color::Rgb(80, 80, 80)), // secondary
 
             ..Default::default()
@@ -420,6 +420,7 @@ impl Theme {
         t.selected_active_background = AutoColor::Tinted(Color::White);
         t.selected_active_foreground = AutoColor::Fixed(Color::Rgb(12, 12, 12));
         t.selected_inactive_background = AutoColor::Tinted(Color::Rgb(50, 50, 50));
+        t.album_header_background = Some(AutoColor::Tinted(Color::Rgb(28, 28, 28)));
         t.scrollbar_thumb = AutoColor::Tinted(Color::Rgb(128, 128, 128));
         t.scrollbar_track = AutoColor::Tinted(Color::Rgb(48, 48, 48));
         t.progress_fill = AutoColor::Tinted(Color::White);
@@ -437,6 +438,7 @@ impl Theme {
         t.border = AutoColor::Tinted(Color::Rgb(226, 226, 226));
         t.selected_active_background = AutoColor::Tinted(Color::Rgb(220, 220, 220));
         t.selected_inactive_background = AutoColor::Tinted(Color::Rgb(236, 236, 236));
+        t.album_header_background = Some(AutoColor::Tinted(Color::Rgb(241, 241, 239)));
         t.scrollbar_thumb = AutoColor::Tinted(Color::Rgb(120, 120, 120));
         t.scrollbar_track = AutoColor::Tinted(Color::Rgb(220, 220, 220));
         t.progress_track = AutoColor::Tinted(Color::Rgb(210, 210, 210));
@@ -481,7 +483,7 @@ impl Theme {
             progress_track: fg_dark,
             tab_active_foreground: fg,
             tab_inactive_foreground: fg_dim,
-            album_header_background: None,
+            album_header_background: Some(bg_soft),
             album_header_foreground: fg,
 
             ..Default::default()
@@ -1117,7 +1119,7 @@ impl Theme {
             selected_active_background: bg_hl,
             selected_active_foreground: fg,
             selected_inactive_background: bg_soft,
-            selected_inactive_foreground: fg_dim,
+            selected_inactive_foreground: AutoColor::Fixed(Color::Rgb(215, 215, 215)),
             scrollbar_thumb: fg_dim,
             scrollbar_track: bg_soft,
             progress_fill: fg,

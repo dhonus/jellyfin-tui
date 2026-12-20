@@ -1124,8 +1124,10 @@ impl App {
                     cells.push(Cell::from(Text::from(duration).alignment(Alignment::Right)).bold());
 
                     let mut row = Row::new(cells).style(Style::default().fg(header_fg)).bold();
-                    if let Some(album_header_background) =
-                        self.theme.resolve_opt(&self.theme.album_header_background)
+                    if let Some(album_header_background) = self
+                        .theme
+                        .resolve_opt(&self.theme.album_header_background)
+                        .filter(|_| self.preferences.album_header_background)
                     {
                         row = row.bg(album_header_background);
                     }

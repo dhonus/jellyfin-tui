@@ -172,6 +172,7 @@ pub enum PopupMenu {
         album_covers: bool,
         album_cover_rows: u16,
         album_dividers: bool,
+        album_header_background: bool,
     },
     QueueTrackRoot {
         track_name: String,
@@ -325,6 +326,7 @@ pub enum PopupCommand {
     SetCollapseMode(AlbumCollapseMode),
     ToggleAlbumCovers,
     ToggleAlbumDividers,
+    ToggleAlbumHeaderBackground,
 }
 
 pub(crate) fn sort_of(action: &PopupCommand) -> Option<Sort> {
@@ -999,6 +1001,7 @@ impl PopupMenu {
                 album_covers,
                 album_cover_rows,
                 album_dividers,
+                album_header_background,
             } => {
                 // on a header these act on the whole album
                 let mut row = vec![
@@ -1073,6 +1076,13 @@ impl PopupMenu {
                             "Album dividers",
                             PopupCommand::ToggleAlbumDividers,
                             *album_dividers,
+                            NONE,
+                        ),
+                        toggle(
+                            symbols,
+                            "Album header background",
+                            PopupCommand::ToggleAlbumHeaderBackground,
+                            *album_header_background,
                             NONE,
                         ),
                     ],
@@ -2078,12 +2088,21 @@ impl crate::tui::App {
     async fn apply_track_action(&mut self, action: &PopupCommand, menu: PopupMenu) -> Option<()> {
         match menu {
             PopupMenu::TrackRoot { track, transcoding, now_playing_name, .. } => match action {
-                PopupCommand::ToggleAlbumCovers | PopupCommand::ToggleAlbumDividers => {
-                    if matches!(action, PopupCommand::ToggleAlbumCovers) {
-                        self.preferences.album_covers = !self.preferences.album_covers;
-                        self.prefetch_album_covers();
-                    } else {
-                        self.preferences.album_dividers = !self.preferences.album_dividers;
+                PopupCommand::ToggleAlbumCovers
+                | PopupCommand::ToggleAlbumDividers
+                | PopupCommand::ToggleAlbumHeaderBackground => {
+                    match action {
+                        PopupCommand::ToggleAlbumCovers => {
+                            self.preferences.album_covers = !self.preferences.album_covers;
+                            self.prefetch_album_covers();
+                        }
+                        PopupCommand::ToggleAlbumDividers => {
+                            self.preferences.album_dividers = !self.preferences.album_dividers;
+                        }
+                        _ => {
+                            self.preferences.album_header_background =
+                                !self.preferences.album_header_background;
+                        }
                     }
                     let _ = self.preferences.save().log_err("save preferences");
                     // rebuilt so the dot moves
@@ -2094,6 +2113,7 @@ impl crate::tui::App {
                         album_covers: self.preferences.album_covers,
                         album_cover_rows: self.preferences.album_cover_rows,
                         album_dividers: self.preferences.album_dividers,
+                        album_header_background: self.preferences.album_header_background,
                     });
                 }
                 PopupCommand::AlbumCollapseSettings => {
@@ -3208,6 +3228,7 @@ impl crate::tui::App {
                             album_covers: self.preferences.album_covers,
                             album_cover_rows: self.preferences.album_cover_rows,
                             album_dividers: self.preferences.album_dividers,
+                            album_header_background: self.preferences.album_header_background,
                         });
                         self.popup.selected.select_first();
                     }
