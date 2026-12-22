@@ -60,6 +60,7 @@ jobs:
           cp target/${{ matrix.target }}/release/jellyfin-tui dist/jellyfin-tui
           cd dist
           tar -czf ${{ matrix.name }}.tar.gz jellyfin-tui
+          rm jellyfin-tui
           shasum -a 256 ${{ matrix.name }}.tar.gz > ${{ matrix.name }}.sha256
 
       - uses: actions/upload-artifact@v7
