@@ -46,13 +46,19 @@ pub(crate) fn highlight_matches<'a>(
     spans
 }
 
+impl Mark {
+    pub(crate) fn symbol(&self) -> &'static str {
+        match self {
+            Mark::None => "",
+            Mark::Selected => "✓",
+            Mark::Partial => "•",
+        }
+    }
+}
+
 /// The select-mode mark. Its own cell, so track and album-header marks share a column.
 pub(crate) fn mark_cell(mark: Mark) -> Cell<'static> {
-    Cell::from(match mark {
-        Mark::None => "",
-        Mark::Selected => "✓",
-        Mark::Partial => "•",
-    })
+    Cell::from(mark.symbol())
 }
 
 impl App {

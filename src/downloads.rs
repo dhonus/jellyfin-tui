@@ -223,6 +223,15 @@ impl App {
                     let _ = self.remove_from_queue_by_id(id).await;
                 }
             } else {
+                let already = match track.download_status {
+                    DownloadStatus::Downloaded => Some("Already downloaded"),
+                    DownloadStatus::Queued | DownloadStatus::Downloading => Some("Already queued"),
+                    DownloadStatus::NotDownloaded => None,
+                };
+                if let Some(message) = already {
+                    self.warn(message);
+                    return;
+                }
                 // a download started from a playlist is filed under it
                 let playlist_id = (which == Selectable::PlaylistTrack)
                     .then(|| self.state.current_playlist.id.clone());

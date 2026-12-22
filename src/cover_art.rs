@@ -50,6 +50,13 @@ impl AlbumCovers {
         self.covers.clear();
     }
 
+    /// Fit every cover again, which uploads it again, keeping the decoded sources.
+    pub(crate) fn refit(&mut self) {
+        for cover in self.covers.values_mut().flatten() {
+            cover.fitted = None;
+        }
+    }
+
     /// The cover fitted exactly to `cells` and cut to its `shown` rows, once loaded. The first
     /// ask starts the load, at `edge` pixels.
     pub(crate) fn get(
@@ -237,7 +244,7 @@ pub(crate) fn covers_on_disk(dir: &std::path::Path) -> HashSet<String> {
 }
 
 impl App {
-    /// Set `picker` from the config and theme. The terminal is queried once at startup, art on
+    /// Set `picker` from the config and theme. Auto-detection runs once at startup, art on
     /// or off: after that crossterm is reading stdin, and a query's replies would land in the
     /// event stream and on screen.
     pub(crate) fn sync_picker(&mut self) {
@@ -296,6 +303,12 @@ impl App {
             return None;
         }
         Some((size.width / size.columns, size.height / size.rows))
+    }
+
+    /// Use the kernel's cell size without querying the terminal on stdin.
+    #[allow(deprecated)]
+    pub(crate) fn window_picker() -> Option<Picker> {
+        Self::window_cell_size().map(|cell| Picker::from_fontsize(cell.into()))
     }
 
     /// Follow a font size change (zoom) without querying the terminal: the cell size comes from
@@ -368,6 +381,10 @@ impl App {
 
     // called on terminal size change to fit the cover art again
     pub async fn refresh_cover_art(&mut self) {
+        // A new client needs Kitty images retransmitted even if the size hasn't changed.
+        if self.picker.as_ref().is_some_and(|p| p.protocol_type() == ProtocolType::Kitty) {
+            self.album_covers.refit();
+        }
         if self.cover_art_source.is_none() {
             if let Ok(reader) = image::ImageReader::open(&self.cover_art_path) {
                 if let Ok(img) = reader.decode() {

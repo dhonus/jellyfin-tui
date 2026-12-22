@@ -248,3 +248,36 @@ fn every_resize_step_moves_the_panes_until_the_minimum() {
         assert_eq!(a + b + c, 100);
     }
 }
+
+mod paragraph_jump {
+    use crate::helpers::paragraph_jump;
+
+    // 0 a, 1 b, 2 _, 3 c, 4 d, 5 _, 6 _, 7 e
+    const LINES: [bool; 8] = [false, false, true, false, false, true, true, false];
+
+    #[test]
+    fn forward_skips_the_rest_of_the_paragraph_and_the_gap() {
+        assert_eq!(paragraph_jump(&LINES, 0, true), Some(3));
+        assert_eq!(paragraph_jump(&LINES, 1, true), Some(3));
+        assert_eq!(paragraph_jump(&LINES, 4, true), Some(7));
+        // from a gap, the paragraph right after it
+        assert_eq!(paragraph_jump(&LINES, 5, true), Some(7));
+        assert_eq!(paragraph_jump(&LINES, 7, true), None);
+    }
+
+    #[test]
+    fn backward_goes_to_this_paragraph_then_the_one_before() {
+        assert_eq!(paragraph_jump(&LINES, 4, false), Some(3));
+        assert_eq!(paragraph_jump(&LINES, 3, false), Some(0));
+        assert_eq!(paragraph_jump(&LINES, 7, false), Some(3));
+        assert_eq!(paragraph_jump(&LINES, 6, false), Some(3));
+        assert_eq!(paragraph_jump(&LINES, 1, false), Some(0));
+        assert_eq!(paragraph_jump(&LINES, 0, false), None);
+    }
+
+    #[test]
+    fn no_gaps_means_no_forward_jump() {
+        assert_eq!(paragraph_jump(&[false; 3], 0, true), None);
+        assert_eq!(paragraph_jump(&[], 0, true), None);
+    }
+}

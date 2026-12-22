@@ -113,6 +113,7 @@ impl App {
             Paragraph::new(self.search_term.clone()).block(block).wrap(Wrap { trim: false });
 
         frame.render_widget(search_term, search_area);
+        self.hit(search_area, crate::mouse::Target::SearchBar);
 
         // split results area into 3 parts — horizontal when wide, stacked vertically
         // when narrow, matching the Library/Playlists vertical layout threshold.
@@ -326,6 +327,16 @@ impl App {
         frame.render_stateful_widget(artists_list, results_layout[0], &mut artist_state);
         frame.render_stateful_widget(albums_list, results_layout[1], &mut album_state);
         frame.render_stateful_widget(tracks_list, results_layout[2], &mut track_state);
+        let state = &self.state;
+        let lists = [
+            (state.selected_search_artist.offset(), self.search_result_artists.len()),
+            (state.selected_search_album.offset(), self.search_result_albums.len()),
+            (state.selected_search_track.offset(), self.search_result_tracks.len()),
+        ];
+        for (i, (offset, len)) in lists.into_iter().enumerate() {
+            let target = crate::mouse::Target::Search(i as u8);
+            self.hit_list(results_layout[i], target, 0, offset, len);
+        }
 
         ui::render_scrollbar(
             frame,

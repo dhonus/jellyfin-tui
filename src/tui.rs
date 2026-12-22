@@ -281,6 +281,9 @@ pub struct App {
     pub border_type: BorderType,
     /// Round the corners of cover art.
     pub(crate) rounded_art: bool,
+    overlay_was_up: bool,
+    /// Flipped as an overlay closes, so the covers' first cells differ and are sent again.
+    pub(crate) covers_flipped: bool,
 
     pub original_artists: Vec<Artist>,     // all artists
     pub original_albums: Vec<Album>,       // all albums
@@ -429,9 +432,12 @@ pub struct App {
     // when position last changed; we interpolate from here for sub-second lyric timing
     pub position_updated_at: Instant,
     pub recent_input_activity: Instant,
+    pub mouse: crate::mouse::MouseState,
     last_state_saved: Instant,
     scrobble_this: (String, u64), // an id of the previous song we want to scrobble when it ends, and the position in jellyfin ticks
     should_scrobble: bool,        // flag to track if we should scrobble the current song
+    pub incognito: bool,
+    private_track: Option<String>, // started in incognito, unreported until the next track
     pub controls: Option<MediaControls>,
     pub db: DatabaseWrapper,
 
@@ -581,6 +587,8 @@ impl App {
             auto_color: false,
             border_type: BorderType::default(),
             rounded_art: true,
+            overlay_was_up: false,
+            covers_flipped: false,
 
             original_artists,
             original_albums,
@@ -696,10 +704,13 @@ impl App {
             last_meta_update: Instant::now(),
             position_updated_at: Instant::now(),
             recent_input_activity: Instant::now(),
+            mouse: Default::default(),
             last_state_saved: Instant::now(),
 
             scrobble_this: (String::from(""), 0),
             should_scrobble: false,
+            incognito: false,
+            private_track: None,
             controls,
 
             db,
@@ -713,20 +724,28 @@ impl App {
             pending_reveal: None,
         };
 
-        let mut picker = Picker::from_query_stdio().unwrap_or_else(|_| Picker::halfblocks());
-        // iTerm2 3.7 answers the kitty graphics query, which ratatui-image then prefers, but it
-        // doesn't draw kitty's unicode placeholders, so covers stay blank. Its own protocol works.
-        if Self::is_iterm2() && picker.protocol_type() != ProtocolType::Halfblocks {
-            // iTerm2 reports its cell size in points but draws an image's `px` size in device
-            // pixels, so on Retina the cover filled a quarter of its box. The kernel's window
-            // size is in device pixels.
-            if let Some(cell) = Self::window_cell_size() {
-                #[allow(deprecated)]
-                let sized = Picker::from_fontsize(cell.into());
-                picker = sized;
+        // A detached session has no terminal to answer the startup query.
+        let protocol = match config.get("art_protocol").and_then(|v| v.as_str()) {
+            Some("kitty") => Some(ProtocolType::Kitty),
+            Some("sixel") => Some(ProtocolType::Sixel),
+            Some("iterm2") => Some(ProtocolType::Iterm2),
+            Some("halfblocks") => Some(ProtocolType::Halfblocks),
+            _ => None,
+        };
+        let picker = if let Some(protocol) = protocol {
+            let mut picker = Self::window_picker().unwrap_or_else(Picker::halfblocks);
+            picker.set_protocol_type(protocol);
+            picker
+        } else {
+            let mut picker = Picker::from_query_stdio().unwrap_or_else(|_| Picker::halfblocks());
+            // iTerm2 3.7 answers the kitty query but doesn't draw its unicode placeholders.
+            // Use the kernel's device pixels instead of iTerm2's points on Retina.
+            if Self::is_iterm2() && picker.protocol_type() != ProtocolType::Halfblocks {
+                picker = Self::window_picker().unwrap_or(picker);
+                picker.set_protocol_type(ProtocolType::Iterm2);
             }
-            picker.set_protocol_type(ProtocolType::Iterm2);
-        }
+            picker
+        };
         app.terminal_picker = Some(picker);
         app.probed_cell_size = Self::window_cell_size();
         app.apply_config(config);
@@ -1030,6 +1049,7 @@ impl App {
             config.get("album_column_threshold").and_then(|v| v.as_u64()).unwrap_or(140) as u16;
         self.artist_album_count =
             config.get("artist_album_count").and_then(|v| v.as_bool()).unwrap_or(true);
+        self.set_mouse(config.get("mouse").and_then(|v| v.as_bool()).unwrap_or(false));
 
         self.layout_mode = config
             .get("layout")
@@ -1101,6 +1121,7 @@ impl App {
         let artist_id = self.selected_id(Selectable::Artist);
         let track_id = self.selected_id(Selectable::Track);
         let album_id = self.selected_id(Selectable::Album);
+        let playlist_id = self.selected_id(Selectable::Playlist);
 
         self.artists = self.original_artists.clone();
         self.albums = self.original_albums.clone();
@@ -1303,6 +1324,7 @@ impl App {
         self.reposition_cursor(&artist_id, Selectable::Artist);
         self.reposition_cursor(&album_id, Selectable::Album);
         self.reposition_cursor(&track_id, Selectable::Track);
+        self.reposition_cursor(&playlist_id, Selectable::Playlist);
     }
 
     pub async fn run(&mut self) -> std::result::Result<(), Box<dyn std::error::Error>> {
@@ -1515,6 +1537,29 @@ impl App {
         }
     }
 
+    pub(crate) fn reports(&self, track_id: &str) -> bool {
+        self.client.is_some() && !self.incognito && self.private_track.as_deref() != Some(track_id)
+    }
+
+    pub(crate) async fn toggle_incognito(&mut self) {
+        // position 0 clears the server's now playing without counting it as listened
+        if !self.incognito && !self.stopped && self.reports(&self.active_song_id) {
+            let _ = self
+                .db
+                .cmd_tx
+                .send(Command::Jellyfin(JellyfinCommand::Stopped {
+                    id: Some(self.active_song_id.clone()),
+                    position_ticks: Some(0),
+                }))
+                .await
+                .log_dbg("stopped report");
+        }
+        self.incognito = !self.incognito;
+        self.scrobble_this = (String::new(), 0);
+        self.private_track =
+            (!self.incognito && !self.stopped).then(|| self.active_song_id.clone());
+    }
+
     pub async fn report_progress_if_needed(&mut self) -> Result<(), Box<dyn std::error::Error>> {
         let reported_song_id = self
             .state
@@ -1523,6 +1568,7 @@ impl App {
             .map(|s| s.id.clone())
             .unwrap_or_else(|| self.active_song_id.clone());
 
+        let reportable = self.reports(&reported_song_id);
         let playback = &self.state.current_playback_state;
 
         let current = ProgressReportInternal {
@@ -1550,14 +1596,14 @@ impl App {
                 .is_some_and(|prev| prev.current_index != current.current_index);
 
             self.state.last_reported = Some(current);
-            if !self.active_song_id.is_empty() && !index_changed {
+            if reportable && !self.active_song_id.is_empty() && !index_changed {
                 self.scrobble_this = (
                     self.active_song_id.clone(),
                     (self.state.current_playback_state.position * 10_000_000.0) as u64,
                 );
             }
 
-            if self.client.is_some() {
+            if reportable {
                 let _ = self
                     .db
                     .cmd_tx
@@ -1661,7 +1707,7 @@ impl App {
         let song_changed = song.id != self.active_song_id || self.song_changed;
         let should_scrobble = (self.should_scrobble || song_changed) && !self.paused;
 
-        if should_scrobble && self.client.is_some() {
+        if should_scrobble && self.reports(&song.id) {
             self.should_scrobble = false;
 
             // Scrobble. The way to do scrobbling in jellyfin is using the last.fm jellyfin plugin.
@@ -1740,6 +1786,7 @@ impl App {
 
         self.song_changed = false;
         self.active_song_id = song.id.clone();
+        self.private_track.take_if(|id| *id != song.id);
         self.state.selected_lyric_manual_override = false;
 
         let lyrics_pending = self.set_lyrics().await?;
@@ -2114,6 +2161,25 @@ impl App {
 
     /// This is the main render function for rataui. It's called every frame.
     pub fn render_frame(&mut self, frame: &mut Frame) {
+        self.mouse.clear();
+        // kitty uploads once, in the image's first cell, which a popup or help drawn over it eats
+        let overlay_up = self.state.active_section == ActiveSection::Popup || self.show_help;
+        if self.overlay_was_up
+            && !overlay_up
+            && self.picker.as_ref().is_some_and(|p| p.protocol_type() == ProtocolType::Kitty)
+        {
+            self.cover_art_fitted = None;
+            self.album_covers.refit();
+        } else if self.overlay_was_up
+            && !overlay_up
+            && self.picker.as_ref().is_some_and(|p| {
+                matches!(p.protocol_type(), ProtocolType::Iterm2 | ProtocolType::Sixel)
+            })
+        {
+            // these encode the same bytes again, so the cell itself has to change
+            self.covers_flipped = !self.covers_flipped;
+        }
+        self.overlay_was_up = overlay_up;
         if let Some(background) = self.theme.resolve_opt(&self.theme.background) {
             let background_block = Block::default().style(Style::default().bg(background));
             frame.render_widget(background_block, frame.area());
@@ -2180,6 +2246,15 @@ impl App {
         let album_tab = if is_vertical { view.short_name() } else { view.name() };
         labels[1] = labels[1].replacen(if is_vertical { "Alb" } else { "Albums" }, album_tab, 1);
 
+        let divider = Span::raw(&self.symbols.dot).width() as u16;
+        let mut x = tabs_layout[0].x;
+        for (i, label) in labels.iter().enumerate() {
+            let width = Span::raw(label).width() as u16 + 2;
+            let area = Rect { x, width, ..tabs_layout[0] }.intersection(tabs_layout[0]);
+            self.hit(area, crate::mouse::Target::Tab(i as u8 + 1));
+            x = x.saturating_add(width + divider);
+        }
+
         Tabs::new(labels)
             .style(Style::default().fg(self.theme.resolve(&self.theme.tab_inactive_foreground)))
             .highlight_style(
@@ -2191,6 +2266,7 @@ impl App {
             .render(tabs_layout[0], buf);
 
         self.render_status_bar(tabs_layout[1], tabs_layout[2], buf, false);
+        self.hit(tabs_layout[2], crate::mouse::Target::Volume);
     }
 
     pub(crate) fn render_status_bar(
@@ -2214,6 +2290,11 @@ impl App {
         if self.client.is_none() {
             status_bar.push(
                 Span::raw("offline").fg(self.theme.resolve(&self.theme.foreground_secondary)),
+            );
+        }
+        if self.incognito {
+            status_bar.push(
+                Span::raw("incognito").fg(self.theme.resolve(&self.theme.foreground_secondary)),
             );
         }
 
@@ -2877,8 +2958,11 @@ impl App {
         }
         let _ = self.preferences.save().log_err("save preferences");
         if let Some(client) = &self.client {
-            let stopped = tokio::time::timeout(Duration::from_secs(2), client.stopped(None, None));
-            let _ = stopped.await.log_err("send stopped event");
+            if !self.incognito {
+                let stopped =
+                    tokio::time::timeout(Duration::from_secs(2), client.stopped(None, None));
+                let _ = stopped.await.log_err("send stopped event");
+            }
             client.close_socket().await;
         }
         let _ = self.set_window_title(None).log_dbg("clear window title");

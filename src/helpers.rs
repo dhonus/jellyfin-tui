@@ -515,14 +515,6 @@ impl PlayerLayout {
         matches!(self, Self::LargeCover)
     }
 
-    /// Vertical mode has no left pane to put a large cover in.
-    pub fn in_strip(self) -> Self {
-        match self {
-            Self::LargeCover => Self::Medium,
-            other => other,
-        }
-    }
-
     pub fn label(self) -> &'static str {
         match self {
             Self::LargeCover => "large cover art",
@@ -573,6 +565,8 @@ pub struct Preferences {
     /// A rule from each album header's title out to its duration.
     #[serde(default = "Preferences::default_album_dividers")]
     pub album_dividers: bool,
+    #[serde(default)]
+    pub album_header_background: bool,
 
     #[serde(default)]
     pub transcoding: bool,
@@ -670,6 +664,7 @@ impl Preferences {
             album_covers: false,
             album_cover_rows: Self::default_album_cover_rows(),
             album_dividers: Self::default_album_dividers(),
+            album_header_background: false,
             track_based_art: false,
 
             transcoding: false,
@@ -900,5 +895,43 @@ impl Preferences {
         }
 
         Ok(Preferences::new(server_id))
+    }
+}
+
+pub fn paragraph_jump(blank: &[bool], row: usize, forward: bool) -> Option<usize> {
+    let n = blank.len();
+    if row >= n {
+        return None;
+    }
+    let start_of = |mut i: usize| {
+        while i > 0 && !blank[i - 1] {
+            i -= 1;
+        }
+        i
+    };
+    if forward {
+        let mut i = row + 1;
+        if !blank[row] {
+            while i < n && !blank[i] {
+                i += 1;
+            }
+        }
+        while i < n && blank[i] {
+            i += 1;
+        }
+        return (i < n).then_some(i);
+    }
+    if !blank[row] && start_of(row) < row {
+        return Some(start_of(row));
+    }
+    let mut i = row;
+    loop {
+        if i == 0 {
+            return None;
+        }
+        i -= 1;
+        if !blank[i] {
+            return Some(start_of(i));
+        }
     }
 }

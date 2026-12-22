@@ -8,7 +8,7 @@ tokio = "1.54.1"
 
 [package]
 name = "jellyfin-tui"
-version = "1.6.2"
+version = "1.6.3"
 edition = "2021"
 rust-version = "1.94"
 
@@ -32,7 +32,6 @@ dialoguer = "0.12.0"
 dirs = "7.0.0"
 discord-rich-presence = "1.1.0"
 flexi_logger = "0.31.10"
-fs2 = "0.4.3"
 futures-util = "0.3.34"
 gethostname = "1.1.0"
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
@@ -42,7 +41,6 @@ libmpv2 = "7.0.1"
 log.workspace = true
 media-controls = { path = "crates/media-controls" }
 rand = "0.10.3"
-random-string = "1.1.0"
 ratatui = { version = "0.30.2", default-features = false, features = ["crossterm", "layout-cache", "serde"] }
 ratatui-image = { version = "11.1.0", default-features = false, features = ["crossterm"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["blocking", "http2", "json", "query", "stream"] }
@@ -57,8 +55,3 @@ unicode-normalization = "0.1.26"
 unicode-segmentation = "1.13.3"
 unicode-truncate = "3.0.0"
 url = "2.5.8"
-
-[lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = [
-    'cfg(cargo_clippy)'
-] }
