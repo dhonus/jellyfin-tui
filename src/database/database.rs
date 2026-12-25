@@ -1409,14 +1409,7 @@ async fn track_process_queued_download(
                 )
                 .await
                 {
-                    let _ = sqlx::query(
-                        "UPDATE tracks SET download_status = 'NotDownloaded' WHERE id = ?",
-                    )
-                    .bind(&id)
-                    .execute(&pool)
-                    .await;
                     log::error!("Failed to download track {}: {} Error: {}", id, url, e);
-                    let _ = tx.send(Status::TrackDeleted { id: track.id }).await;
                 }
             }));
         } else {
@@ -1555,11 +1548,16 @@ async fn track_download_and_update(
             }
             Err(e) => {
                 let _ = fs::remove_file(&temp_file).await;
-                sqlx::query("UPDATE tracks SET download_status = 'Queued' WHERE id = ?")
-                    .bind(id)
-                    .execute(&mut *tx_db)
-                    .await?;
+                let result = sqlx::query(
+                    "UPDATE tracks SET download_status = 'Queued' WHERE id = ? AND download_status = 'Downloading'",
+                )
+                .bind(id)
+                .execute(&mut *tx_db)
+                .await?;
                 tx_db.commit().await?;
+                if result.rows_affected() > 0 {
+                    let _ = tx.send(Status::TrackQueued { id: track.id.to_string() }).await;
+                }
                 return Err(e);
             }
         }
