@@ -1,11 +1,10 @@
 # jellyfin-tui
 
-Jellyfin-tui is a music streaming client for the [Jellyfin](https://jellyfin.org) media server. Inspired by CMUS and
-others, its goal is to offer a self-hosted terminal music player with all the modern features you need.
+Jellyfin-tui is a music streaming client for the [Jellyfin](https://jellyfin.org) media server. Inspired by old MusicBee and cmus, its goal is to offer a self-hosted terminal music player with all the modern features you need.
 
 ## Features
 
-- stream your music from Jellyfin
+- stream your music from Jellyfin (*Also works with [Navidrome](https://www.navidrome.org)'s Jellyfin API ([setup](#navidrome)).*)
 - sixel **cover image**, courtesy of [ratatui-image](https://github.com/benjajaja/ratatui-image)
 - lyrics with autoscroll (Jellyfin > 10.9)
 - custom themes, color extraction from album art + smooth interpolated transitions + tinted variants
@@ -23,8 +22,6 @@ others, its goal is to offer a self-hosted terminal music player with all the mo
 - sleep timer
 - fast and just kind of nifty really
 
-*Also works with [Navidrome](https://www.navidrome.org)'s experimental Jellyfin API ([setup](#navidrome)).*
-
 If there is a feature you'd like to see, please open an issue :)
 
 ## Screenshots
@@ -35,8 +32,7 @@ If there is a feature you'd like to see, please open an issue :)
 
 ### Pre-built binaries
 
-Pre-built binaries for Linux and macOS are available on
-the [releases page](https://github.com/dhonus/jellyfin-tui/releases).
+Pre-built binaries for Linux and macOS are available on the [releases page](https://github.com/dhonus/jellyfin-tui/releases).
 Download the binary for your platform, make it executable, and place it somewhere on your `PATH`.
 
 ### Arch Linux
@@ -124,10 +120,9 @@ When you run jellyfin-tui for the first time, it will guide you through creating
 authenticate using either username/password, password file, or Jellyfin Quick Connect. Each of these options then uses
 locally stored auth tokens for future logins.
 
-During setup you choose whether the password goes in the system keyring or in plaintext in the config. If the keyring
+During setup you choose whether the password goes in the **system keyring** or in **plaintext** in the config. If the keyring
 is unavailable, you can fall back to plaintext. A server with a `username` but no `password` or `password_file` reads its
-password from the keyring. If it's missing there (e.g. a config copied from another machine) or the server rejects it,
-you're asked for it and the keyring is updated.
+password from the keyring.
 
 Run `jellyfin-tui --reset` to delete the config and saved login and run setup again.
 
@@ -172,7 +167,7 @@ auto_color_fade_ms: 500
 # Show the lyrics pane only for tracks that have lyrics ('always' keeps it even when empty)
 lyrics: 'auto' # options: 'auto', 'always', 'never'
 
-# Show the Album column in the artist's discography. 'auto' hides it in panes narrower than
+# Show the Album column in the artist's discography: 'auto' hides it in panes narrower than
 # album_column_threshold, where the track titles need the space more, but still shows it while
 # searching.
 album_column: auto # options: 'auto', true, false
@@ -184,7 +179,7 @@ artist_album_count: true
 # mouse support. Click, scroll and shift+drag to select in most terminals
 mouse: false
 
-# Layout mode — 'auto' switches to vertical below vertical_threshold columns
+# Layout mode: 'auto' switches to vertical below vertical_threshold columns
 layout: auto # options: 'auto', 'vertical', 'horizontal'
 vertical_threshold: 100 # columns; only used when layout is 'auto'
 
@@ -195,6 +190,7 @@ zen_mode_timeout_minutes: 0
 # you can scroll a list without pressing enter. `true` uses a sane default delay;
 # a number sets the delay in seconds (e.g. 0.8), and 0 opens instantly on rest.
 # false/omitted = disabled.
+auto_browse: 0 # instant
 auto_browse: false
 
 # Swap the play and pause icons
@@ -272,7 +268,7 @@ with `Jellyfin.Enabled = true` in `navidrome.toml` (or `ND_JELLYFIN_ENABLED=true
 [Navidrome's docs](https://github.com/navidrome/navidrome/blob/master/server/jellyfin/README.md#enabling). Then point
 jellyfin-tui at `https://<your-navidrome>/jellyfin`, like the example server above.
 
-Everything works except "Run a Jellyfin task" (an admin API, not a music one). Untested beyond that, so open an issue if
+Everything works except "Run a Jellyfin task" (an admin API, not a music one). Open an issue if
 something misbehaves.
 
 ## Theming
@@ -581,11 +577,11 @@ The same popup toggles album covers beside the discography (needs `art`), the di
 
 ## Zen Mode
 
-Press `z` for a fullscreen now-playing view — cover art, synced lyrics, progress bar, nothing else. `Esc` or `z` to
-leave. Playback keys still work, and `f` favorites the playing track.
+Press `z` for a fullscreen now-playing view. `Esc` or `z` to leave. Playback keys still work, and `f` favorites the playing track.
 
 `zen_mode_timeout_minutes` in `config.yaml` auto-enters it after N minutes idle (fractional ok, e.g. `0.5`). Off by
 default.
+![](.github/zen.png)
 
 ## Global Shuffle
 
@@ -628,12 +624,11 @@ MPRemoteCommandCenter on macOS (media keys, Now Playing widget).
 
 ## Search
 
-In the Artists and Tracks lists you can search by pressing `/` and typing your query. The search is case-insensitive,
+In the Track list and the Artists/Albums/Playlists lists you can search by pressing `/` and typing your query. The search is case-insensitive,
 strips diacritics (so `boa` finds `bôa`), and will filter the results as you type. Pressing `ESC` will clear the search
 and keep the current item selected.
 
-You can search globally by switching to the Search tab. The search is case-insensitive and will search for artists,
-albums and tracks. Tracks are paginated. 
+You can search globally by switching to the Search tab. It will perform search using the Jellyfin API. Tracks are paginated. 
 
 ![search](.github/search.png)
 
