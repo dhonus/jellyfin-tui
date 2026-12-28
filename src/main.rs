@@ -83,7 +83,23 @@ async fn main() {
         }
     }
 
+    if args.contains(&String::from("--backup")) {
+        if let Err(e) = database::backup::run_backup().await {
+            println!(" ! Backup failed: {}", e);
+            std::process::exit(1);
+        }
+        return;
+    }
+
     let _lockfile = check_single_instance();
+
+    if args.contains(&String::from("--restore")) {
+        if let Err(e) = database::backup::run_restore().await {
+            println!(" ! Restore failed: {}", e);
+            std::process::exit(1);
+        }
+        return;
+    }
 
     let offline = args.contains(&String::from("--offline"));
     let force_server_select = args.contains(&String::from("--select-server"));
@@ -250,6 +266,9 @@ fn print_help() {
     println!("  --select-server\tForce server selection on startup");
     println!("  --offline\t\tStart in offline mode");
     println!("  --reset\t\tDelete the config and saved login (asks first), then run setup again");
+
+    println!("  --backup\t\tBack up the local databases");
+    println!("  --restore\t\tPick a database backup to restore");
 
     println!("\nControls:");
     println!("  For a list of controls, press '?' in the application.");

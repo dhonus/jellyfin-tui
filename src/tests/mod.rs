@@ -7,6 +7,7 @@
 
 mod album_column;
 mod album_groups;
+mod backup;
 mod client;
 mod cover_art;
 mod discography_view;

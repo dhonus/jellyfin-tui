@@ -1,3 +1,4 @@
+use super::backup;
 use super::database::{DownloadItem, Status};
 use crate::client::LibraryView;
 use crate::helpers::LogErr;
@@ -20,7 +21,7 @@ use std::time::Duration;
 use std::time::{SystemTime, UNIX_EPOCH};
 use std::{fmt, path::PathBuf};
 
-static MIGRATOR: Migrator = sqlx::migrate!("src/database/migrations");
+pub(super) static MIGRATOR: Migrator = sqlx::migrate!("src/database/migrations");
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub enum DownloadStatus {
@@ -412,6 +413,16 @@ impl tui::App {
                 |_| core::panic!("Fatal error, failed to connect to database: {}", db_path),
             ),
         );
+
+        let server_id =
+            std::path::Path::new(db_path).file_stem().unwrap_or_default().to_string_lossy();
+        let taken = backup::before_migrations(&pool, &server_id, &backup::backup_dir()?)
+            .await
+            .map_err(|e| format!("Could not back up the database before migrating it: {}", e))?;
+        if let Some(path) = taken {
+            log::info!("Database backed up to {}", path.display());
+            println!(" - Database backed up to {}", path.display());
+        }
         run_migrations(&pool).await?;
 
         log::info!(" - Database connected: {}", db_path);
@@ -459,6 +470,11 @@ impl tui::App {
 }
 
 // ------------ migrations ------------
+
+pub(super) async fn has_pending_migrations(pool: &Pool<Sqlite>) -> Result<bool, sqlx::Error> {
+    let applied = applied_versions(pool).await?;
+    Ok(MIGRATOR.migrations.iter().any(|m| !applied.contains(&m.version)))
+}
 
 pub async fn run_migrations(pool: &Pool<Sqlite>) -> Result<(), sqlx::Error> {
     let before = applied_versions(pool).await?;
@@ -516,7 +532,7 @@ pub async fn run_migrations(pool: &Pool<Sqlite>) -> Result<(), sqlx::Error> {
     Ok(())
 }
 
-async fn applied_versions(pool: &Pool<Sqlite>) -> Result<HashSet<i64>, sqlx::Error> {
+pub(super) async fn applied_versions(pool: &Pool<Sqlite>) -> Result<HashSet<i64>, sqlx::Error> {
     let exists: Option<i64> = sqlx::query_scalar(
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name='_sqlx_migrations'",
     )

@@ -642,6 +642,17 @@ Press **`d`** on a track or album to download it, or on an album or playlist in 
 jellyfin-tui keeps a local cache of library metadata. Pass **`--offline`** at launch to run fully offline — only
 downloaded tracks will be available. Playing a downloaded track always uses the local file instead of streaming.
 
+## Database backups
+
+Run `jellyfin-tui --backup` to back up the local databases, even while jellyfin-tui is running. `jellyfin-tui --restore`
+lists the backups and puts one back; close jellyfin-tui first. The database it replaces is backed up too.
+
+A backup is also taken before an update migrates the database. If you want to go back to an older version after that,
+restore this backup first. Only the last 3 automatic backups are kept per server; your own are never removed.
+
+Backups are in the `backups` directory next to `databases` in the data directory (for example
+`~/.local/share/jellyfin-tui/backups` on Linux). Downloaded music, covers and the config are not included.
+
 ## Syncing with Jellyfin
 
 Your library stays up to date on its own. New music and edits on the server show up within seconds, though a big
