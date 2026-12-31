@@ -1843,10 +1843,17 @@ impl App {
             }
             *last_discord_update = Instant::now();
 
+            let should_hide_when_paused = self
+                .config
+                .get("discord_hide_when_paused")
+                .and_then(|d| d.as_bool())
+                .unwrap_or(false);
+            let should_hide = self.paused && should_hide_when_paused;
+
             let playback = &self.state.current_playback_state;
             let server_url = self.client.as_ref().map(|c| c.base_url.clone());
             match self.state.queue.get(self.state.current_playback_state.current_index).cloned() {
-                Some(song) => {
+                Some(song) if !should_hide => {
                     let _ = discord_tx
                         .try_send(crate::discord::DiscordCommand::Playing {
                             track: Box::new(song),
@@ -1858,7 +1865,7 @@ impl App {
                         })
                         .log_dbg("discord update");
                 }
-                None => {
+                _ => {
                     let _ = discord_tx
                         .try_send(crate::discord::DiscordCommand::Stopped)
                         .log_dbg("discord stopped");
