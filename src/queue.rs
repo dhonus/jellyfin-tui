@@ -389,6 +389,11 @@ impl App {
 
         self.mpv_handle.playlist_remove(selected_queue_item).await;
         self.state.queue.remove(selected_queue_item);
+
+        let n = self.state.queue.len();
+        if selected_queue_item >= n {
+            self.state.selected_queue_item.select(n.checked_sub(1).or(Some(0)));
+        }
     }
 
     pub async fn remove_from_queue_by_id(&mut self, id: String) {
