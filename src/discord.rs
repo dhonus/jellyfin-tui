@@ -181,7 +181,7 @@ pub fn t_discord(mut rx: Receiver<DiscordCommand>, client_id: u64) {
                 }
                 // This is supposed to only be shown when hovering over the large image in the status.
                 // However, Discord also seems to show it as a third regular line of text now.
-                .large_text(track.album);
+                .large_text(track.album.chars().take(128).collect::<String>());
 
                 assets = if paused {
                     assets.small_image("paused").small_text("Paused")
